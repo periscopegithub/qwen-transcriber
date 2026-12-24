@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from filelock import FileLock
+from asr_models import AUTO, DEFAULT_LANGUAGE, resolve_model
 
 ROOT = Path(__file__).resolve().parent
 ACTIVE_STATUSES = {'creating', 'queued', 'running', 'waiting', 'waiting_gpu', 'preparing', 'realigning'}
@@ -102,11 +103,16 @@ def _name(value, field='name'):
 def validate_options(options):
     """Keep canonical choices and exact hint text separate from UI localization."""
     options = copy.deepcopy(options or {})
-    language = options.get('language', 'auto')
+    language = options.get('language', DEFAULT_LANGUAGE)
     if language is None:
         language = 'auto'
     if language not in ('auto', *SUPPORTED_LANGUAGES):
-        raise ValidationError('Choose a supported meeting language.', 'invalid_language', 'language')
+        raise ValidationError('Choose a supported spoken language.', 'invalid_language', 'language')
+    choice = options.get('model', AUTO)
+    try:
+        resolve_model(language, choice)
+    except ValueError as error:
+        raise ValidationError(str(error), 'invalid_model', 'model') from error
     context = options.get('context', '')
     if not isinstance(context, str):
         raise ValidationError('Recognition hints must be text.', 'invalid_context', 'context')
@@ -118,7 +124,8 @@ def validate_options(options):
         if isinstance(speakers, bool) or not isinstance(speakers, (int, float)) or not math.isfinite(speakers) or speakers != int(speakers) or speakers < 1:
             raise ValidationError('The speaker count must be a positive whole number.', 'invalid_speakers', 'speakers')
         speakers = int(speakers)
-    return {'language': language, 'context': context, 'separate_speakers': separate, 'speakers': speakers}
+    return {'language': language, 'model': choice, 'context': context,
+            'separate_speakers': separate, 'speakers': speakers}
 
 
 def _seconds(value, field):
@@ -252,9 +259,11 @@ class ProjectStore:
                 project = self.load(directory.name)
             except (ValidationError, OSError):
                 continue
-            projects.append({key: project.get(key) for key in
-                             ('id', 'name', 'created_at', 'updated_at', 'status', 'revision',
-                              'duration_seconds', 'source_name', 'options')})
+            summary = {key: project.get(key) for key in
+                       ('id', 'name', 'created_at', 'updated_at', 'status', 'revision',
+                        'duration_seconds', 'source_name', 'options')}
+            summary['models'] = (project.get('result') or {}).get('models', [])
+            projects.append(summary)
         return sorted(projects, key=lambda project: project.get('created_at') or '', reverse=True)
 
     def set_audio(self, project_id, review_path, duration_seconds):

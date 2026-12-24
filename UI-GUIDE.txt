@@ -1,22 +1,27 @@
-LOCAL MEETING TRANSCRIBER — BROWSER INTERFACE
+LOCAL TRANSCRIBER — BROWSER INTERFACE
 
 OPEN
 Double-click Open-Transcriber.cmd. Keep the launcher running while using the
 app. The browser connects only to this PC. No recording is sent to a cloud
 transcription service. Your existing models and GPU environment are reused.
 
-NEW RECORDING
-1. Choose one audio or video recording.
-2. Choose the meeting language. Auto detects it; Mandarin maps to Chinese.
+NEW TRANSCRIPTION
+1. Choose one audio or video file. The player appears after selection.
+2. Spoken language starts on Cantonese. For Cantonese mixed with English,
+   leave Cantonese selected. For unknown languages, choose Auto-detect.
+   Automatic chooses Cantonese-HK v2.1 for Cantonese. Other languages and
+   Auto-detect use Qwen3-ASR-1.7B. To compare the two, select Qwen3-ASR-1.7B
+   manually for the same Cantonese file and start a new transcription.
+   Each project lists the model that produced its transcript.
 3. Leave speaker separation on unless speaker labels are unnecessary.
-   If you know the speaker count, enter it; otherwise use Auto.
-4. Add optional recognition hints: names, acronyms, vocabulary, and background.
-   Hints guide word recognition, not summaries, translation, or rewriting.
+   If you know the speaker count, enter it. Otherwise leave it on Auto-detect.
+4. Add optional hints such as names, acronyms, vocabulary and background.
+   Hints guide recognition. They cannot request summaries or translations.
 5. Start transcription. The stage indicator reports actual work and chunk
    counts. Stop cancels the app's worker, preserving completed checkpoints.
 
-English and Traditional Chinese interface labels do not change the meeting
-language, prompt, transcript, or the language spoken in your recording.
+Switching the interface between English and Traditional Chinese preserves
+the spoken language, model selection, hints and transcript.
 
 PROJECTS
 The app retains a recording copy and review audio in its Transcripts folder.
@@ -26,7 +31,7 @@ removes only the app-owned project copy; your original recording is unchanged.
 Do not manually move the Python environment or model folders.
 
 PRESETS
-Explicitly save a named preset to reuse language, speaker options, and hints.
+Save a preset to reuse the spoken language, model, speaker settings and hints.
 Ordinary unsaved prompt drafts stay in the current browser session. A project's
 used settings are retained with that project. Interface language and theme are
 separate preferences. Starting another transcription creates another project.
@@ -75,10 +80,14 @@ offload. It keeps the same recognition models and hints; processing is slower.
 
 繁體中文快速指南
 1. 按兩下 Open-Transcriber.cmd，瀏覽器介面只會連接本機。
-2. 選擇錄音檔、會議語言、發言者設定，並按需要輸入辨識提示。
+2. 選擇音訊或影片檔，確認錄音語言及講者設定。錄音語言預設為廣東話。
+   廣東話夾雜英語的錄音也可沿用此設定。其他語言可另行選擇，或選「自動偵測」。
+   模型預設為「自動選擇」。廣東話會使用 Cantonese-HK v2.1，其他語言及
+   自動偵測會使用 Qwen3-ASR-1.7B。你也可為廣東話手動選擇原版模型作比較。
+   儲存設定組合時會一併儲存模型選項。每個專案均會顯示實際使用的模型。
 3. 提示可提供人名、專有名詞及背景，不是摘要、翻譯或改寫指令。
 4. 完成後選取段落，修改文字、發言者及時間，再儲存編輯。
 5. 修改文字或時間後，可按「更新字詞時間」重新對齊錄音。
 6. 原始機器結果會保留；更正版本可匯出 TXT、SRT 及 JSON。
 7. 儲存的本機專案會保留錄音副本，以便日後繼續編輯。
-8. 介面語言與會議語言分開設定，切換介面不會改變轉錄內容。
+8. 介面語言與錄音語言分開設定，切換介面不會改變錄音語言、模型、提示或逐字稿。

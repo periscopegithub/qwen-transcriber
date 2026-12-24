@@ -1,10 +1,12 @@
-"""Check imports, CUDA, and offline loading of the three requested models."""
+"""Check imports, CUDA, and offline loading of both recognizers and their helpers."""
 import argparse
 import importlib.metadata
 import json
 import os
 import shutil
 from pathlib import Path
+
+from asr_models import ALIGNER_REPO, ASR_REPOS, HK, HK_FILES, SPEAKER_REPO, model_folder
 
 ROOT = Path(__file__).resolve().parent
 from local_runtime import configure
@@ -41,23 +43,36 @@ def main():
     # Run an actual GPU operation, not just a driver-presence check.
     tensor = torch.ones((32, 32), device='cuda', dtype=torch.bfloat16)
     report['gpu_computation_ok'] = (tensor @ tensor).float().mean().item() == 32.0
-    for name, config in [('Qwen3-ASR-1.7B', 'config.json'),
-                         ('Qwen3-ForcedAligner-0.6B', 'config.json'),
-                         ('speaker-diarization-community-1', 'config.yaml')]:
+    for repo in [*ASR_REPOS.values(), ALIGNER_REPO, SPEAKER_REPO]:
+        name = model_folder(repo)
         path = ROOT / 'models' / name
-        report['models'][name] = (path / config).exists()
-    if args.load_models:
-        pipeline = Pipeline.from_pretrained(ROOT / 'models' / 'speaker-diarization-community-1')
-        pipeline.to(torch.device('cuda'))
-        del pipeline
-        torch.cuda.empty_cache()
-        model = Qwen3ASRModel.from_pretrained(
-            str(ROOT / 'models' / 'Qwen3-ASR-1.7B'), dtype=torch.bfloat16,
-            device_map='cuda:0', attn_implementation='sdpa', max_inference_batch_size=1,
-            forced_aligner=str(ROOT / 'models' / 'Qwen3-ForcedAligner-0.6B'),
-            forced_aligner_kwargs={'dtype': torch.bfloat16, 'device_map': 'cuda:0', 'attn_implementation': 'sdpa'})
-        del model
-        report['offline_model_loading_ok'] = True
+        if repo == ASR_REPOS[HK]:
+            files = HK_FILES
+        elif repo == SPEAKER_REPO:
+            files = ('config.yaml', 'embedding/pytorch_model.bin', 'segmentation/pytorch_model.bin')
+        elif (path / 'model.safetensors.index.json').is_file():
+            index = json.loads((path / 'model.safetensors.index.json').read_text(encoding='utf-8'))
+            files = ('config.json', *set(index['weight_map'].values()))
+        else:
+            files = ('config.json', 'model.safetensors')
+        report['models'][name] = all((path / file).is_file() for file in files)
+    if args.load_models and all(report['models'].values()):
+        from transcribe import free_gpu, gpu_session
+        with gpu_session():
+            pipeline = Pipeline.from_pretrained(ROOT / 'models' / model_folder(SPEAKER_REPO))
+            pipeline.to(torch.device('cuda'))
+            del pipeline
+            free_gpu()
+            for repo in ASR_REPOS.values():
+                print(f'Checking {repo} offline...', flush=True)
+                model = Qwen3ASRModel.from_pretrained(
+                    str(ROOT / 'models' / model_folder(repo)), dtype=torch.bfloat16,
+                    device_map='cuda:0', attn_implementation='sdpa', max_inference_batch_size=1,
+                    forced_aligner=str(ROOT / 'models' / model_folder(ALIGNER_REPO)),
+                    forced_aligner_kwargs={'dtype': torch.bfloat16, 'device_map': 'cuda:0', 'attn_implementation': 'sdpa'})
+                del model
+                free_gpu()
+            report['offline_model_loading_ok'] = True
     print(json.dumps(report, indent=2))
     (ROOT / 'setup-status.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     if not all(report['models'].values()):

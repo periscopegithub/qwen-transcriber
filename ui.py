@@ -1,4 +1,4 @@
-"""Local, bilingual browser workspace for the installed meeting transcriber."""
+"""Local, bilingual workspace for transcribing audio and video."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import urllib.request
 import webbrowser
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -20,7 +21,9 @@ from local_runtime import configure
 configure()
 
 import gradio as gr
-from ui_i18n import language_choices, tr
+from asr_models import (ASR_NAMES, ASR_REPOS, AUTO, DEFAULT_LANGUAGE, HK, QWEN,
+                        MissingCantoneseModel, resolve_model)
+from ui_i18n import language_choices, model_choices, tr
 
 PAGE_SIZE = 50
 
@@ -63,7 +66,12 @@ def initial_session():
             'row_dirty': False, 'last_job_state': None}
 
 
-def make_options(language, context, separate_speakers, speaker_mode, speakers):
+def make_options(language, context, separate_speakers, speaker_mode, speakers, model=AUTO):
+    language = language or DEFAULT_LANGUAGE
+    try:
+        resolve_model(language, model)
+    except ValueError:
+        raise FormError('invalid_model') from None
     count = None
     if separate_speakers and speaker_mode == 'fixed':
         try:
@@ -73,8 +81,20 @@ def make_options(language, context, separate_speakers, speaker_mode, speakers):
         if not math.isfinite(number) or number < 1 or number != int(number):
             raise FormError('invalid_speaker_count')
         count = int(number)
-    return {'language': language or 'auto', 'context': context or '',
+    return {'language': language, 'model': model, 'context': context or '',
             'separate_speakers': bool(separate_speakers), 'speakers': count}
+
+
+def project_model_name(project):
+    """Use recorded provenance even when today's automatic choice would differ."""
+    result = project.get('result') or {}
+    models = result.get('models') or project.get('models') or []
+    if models:
+        return next((ASR_NAMES[k] for k, repo in ASR_REPOS.items() if repo == models[0]), '')
+    options = project.get('options') or {}
+    if 'model' not in options:
+        return ASR_NAMES[QWEN]  # Older projects predate model selection.
+    return ASR_NAMES[resolve_model(options.get('language'), options['model'])]
 
 
 def build_app(store=None, manager=None, presets=None):
@@ -88,7 +108,20 @@ def build_app(store=None, manager=None, presets=None):
         manager = JobManager(store)
 
     def project_choices():
-        return [(p.get('name') or p.get('source_name') or p['id'], p['id']) for p in store.list_projects()]
+        # A comparison creates two projects with the same filename. Keep their
+        # real names intact and distinguish the runs only in the picker.
+        projects = store.list_projects()
+        names = [p.get('name') or p.get('source_name') or p['id'] for p in projects]
+        counts = Counter(names)
+        labels = [f'{name} · {project_model_name(p)}' if counts[name] > 1 else name
+                  for name, p in zip(names, projects)]
+        repeats = Counter(labels)
+        choices = []
+        for label, project in zip(labels, projects):
+            number = repeats[label]
+            repeats[label] -= 1
+            choices.append((f'{label} (#{number})' if number > 1 else label, project['id']))
+        return choices
 
     def preset_choices():
         return [(p['name'], p['id']) for p in presets.list_presets()]
@@ -98,6 +131,10 @@ def build_app(store=None, manager=None, presets=None):
 
     def localized(key, session, **kwargs):
         return tr(key, session.get('locale', 'en'), **kwargs)
+
+    def header_html(code='en'):
+        return (f'<div id="qm-header"><h1>{tr("title", code)}</h1>'
+                f'<p id="qm-local">{tr("local", code)}</p></div>')
 
     def speaker_choices(session):
         ids = list(dict.fromkeys(str(row.get('speaker', 'Unlabeled')) for row in session['segments']))
@@ -171,18 +208,17 @@ def build_app(store=None, manager=None, presets=None):
         if active():
             raise FormError('busy')
 
-    with gr.Blocks(analytics_enabled=False, title='Meeting Transcriber', fill_width=True) as app:
+    with gr.Blocks(analytics_enabled=False, title=tr('title'), fill_width=True) as app:
         session = gr.State(initial_session())
-        header = gr.HTML(f'<div id="qm-header"><h1>{tr("title")}</h1><p>{tr("subtitle")}</p></div>')
-        with gr.Row():
-            local = gr.HTML(f'<div id="qm-local">{tr("local")}</div>', scale=4)
+        with gr.Row(elem_id='qm-topbar'):
+            header = gr.HTML(header_html(), elem_id='qm-brand')
             locale = gr.Dropdown([('English', 'en'), ('繁體中文', 'zh-Hant')], value='en', label='Interface / 介面', scale=1, min_width=160)
             theme_mode = gr.Dropdown([(tr(k), k) for k in ['system', 'light', 'dark']], value='system', label=tr('appearance'), scale=1, min_width=160)
         alert = gr.HTML('', elem_id='qm-alert')
         with gr.Row(elem_id='qm-workspace'):
             with gr.Column(scale=1, min_width=230, elem_id='qm-sidebar'):
                 navigation = gr.Radio([(tr('new'), 'new'), (tr('projects'), 'projects')], value='new', label=tr('navigation'))
-                project_picker = gr.Dropdown(project_choices(), value=None, label=tr('choose_project'), filterable=True)
+                project_picker = gr.Dropdown([], value=None, label=tr('choose_project'), filterable=True)
                 with gr.Row(elem_classes='qm-compact'):
                     open_project = gr.Button(tr('open'), size='sm')
                     refresh_projects = gr.Button(tr('refresh'), size='sm')
@@ -198,16 +234,21 @@ def build_app(store=None, manager=None, presets=None):
                     source = gr.UploadButton(file_count='single', type='filepath', file_types=['.wav', '.mp3', '.m4a', '.mp4', '.mkv', '.flac', '.ogg', '.wma', '.aac', '.mov'], label=tr('choose_recording'), size='lg')
                     recording_hint = gr.Markdown(tr('recording_hint'), elem_classes='qm-note')
                     file_info = gr.Markdown(tr('file_info'), elem_classes='qm-note')
-                    source_player = gr.Audio(label=tr('playback'), interactive=False, editable=False, autoplay=False, buttons=[],elem_id='qm-source-audio')
+                    source_player = gr.Audio(label=tr('playback'), interactive=False, editable=False, autoplay=False,
+                                             buttons=[], visible=False, elem_id='qm-source-audio')
                     settings_heading = gr.Markdown('### ' + tr('settings'))
-                    language = gr.Dropdown(language_choices(), value='auto', label=tr('language'), info=tr('language_hint'))
+                    with gr.Row():
+                        language = gr.Dropdown(language_choices(), value=DEFAULT_LANGUAGE, label=tr('language'),
+                                               info=tr('language_hint'), elem_id='qm-language', min_width=250)
+                        model = gr.Dropdown(model_choices(), value=AUTO, label=tr('model'), info=tr('model_hint'),
+                                            filterable=False, elem_id='qm-model', min_width=250)
                     with gr.Row():
                         separate = gr.Checkbox(True, label=tr('speaker_labels'), scale=1)
                         speaker_mode = gr.Dropdown([(tr('auto'), 'auto'), (tr('fixed'), 'fixed')], value='auto', label=tr('speaker_mode'), scale=1)
                         speaker_count = gr.Number(2, precision=0, minimum=1, label=tr('speaker_count'), interactive=False, scale=1)
                     context = gr.Textbox(label=tr('context'), info=tr('context_hint'), placeholder=tr('context_example'), lines=6, max_lines=12, elem_id='qm-context')
                     with gr.Accordion(tr('presets'), open=False) as presets_group:
-                        preset_picker = gr.Dropdown(preset_choices(), value=None, label=tr('preset'))
+                        preset_picker = gr.Dropdown([], value=None, label=tr('preset'))
                         load_preset = gr.Button(tr('load_preset'), size='sm')
                         preset_name = gr.Textbox(label=tr('preset_name'))
                         with gr.Row():
@@ -219,6 +260,7 @@ def build_app(store=None, manager=None, presets=None):
 
                 with gr.Column(visible=False, min_width=0, elem_classes='qm-card') as project_panel:
                     project_title = gr.Markdown('## ' + tr('projects'))
+                    project_model = gr.Markdown('', elem_classes='qm-note', elem_id='qm-project-model')
                     with gr.Row():
                         project_name = gr.Textbox(label=tr('project_name'), scale=3)
                         rename_project = gr.Button(tr('rename'), scale=1)
@@ -258,23 +300,26 @@ def build_app(store=None, manager=None, presets=None):
                         delete_project = gr.Button(tr('delete'), variant='stop')
         timer = gr.Timer(1.0, active=True)
 
-        dynamic = [session, header, local, alert, navigation, project_picker, open_project, refresh_projects,
+        dynamic = [session, header, alert, navigation, project_picker, open_project, refresh_projects,
                    discard, status, stop, diagnostics_group, diagnostics, new_panel, project_panel,
                    new_heading, source, recording_hint, file_info, source_player, settings_heading,
-                   language, separate, speaker_mode, speaker_count, context, presets_group, preset_picker,
+                   language, model, separate, speaker_mode, speaker_count, context, presets_group, preset_picker,
                    load_preset, preset_name, save_preset, rename_preset, delete_preset, confirm_preset,
-                   start, project_title, project_name, rename_project, review_player, dirty_status,
+                   start, project_title, project_model, project_name, rename_project, review_player, dirty_status,
                    alignment_status, segment_help, table, previous, page_info, next_page, detail_panel,
                    selected_id, row_start, row_end, row_speaker, row_text, apply_row, jump, preview,
                    preview_player, aliases_group, aliases, save, realign, raw_group, raw_text,
                    downloads_heading, download_hint, downloads, delete_group, confirm_project,
                    delete_project, theme_mode]
         fields = [session, row_start, row_end, row_speaker, row_text]
-        setting_fields = [language, context, separate, speaker_mode, speaker_count]
+        setting_fields = [language, context, separate, speaker_mode, speaker_count, model]
 
         def message(s, key=None, error=None):
+            s.pop('model_error', None)
             if error is not None:
                 key = str(error) if isinstance(error, FormError) else 'error_generic'
+                if key in ('missing_hk', 'invalid_model'):
+                    s['model_error'] = key
                 title = localized('error_title', s)
                 detail = localized(key, s)
                 extra = '' if isinstance(error, FormError) else '<br><small>' + html.escape(str(error)) + '</small>'
@@ -296,13 +341,20 @@ def build_app(store=None, manager=None, presets=None):
                      s['speaker_names'].get(str(row['speaker']), row['speaker']), row['text']] for row in page_rows]
             busy = bool(active())
             changes = project.get('needs_realign') or []
+            used_model = project_model_name(project) if project else ''
+            alignment = ''
+            if rows:
+                alignment = localized('needs_realign' if changes else 'aligned', s)
+            elif project.get('status') == 'completed' and not (project.get('result') or {}).get('text', '').strip():
+                alignment = localized('no_speech', s)
             headers=[localized(k,s) for k in ['segment_id','start_time','end_time','speaker','text']]
             out = {session: s, table: gr.update(value={'headers':headers,'data':data},headers=headers),
                    page_info: localized('page', s, page=s['page'] + 1, pages=pages, count=len(rows)),
                    previous: gr.update(interactive=s['page'] > 0 and not busy),
                    next_page: gr.update(interactive=s['page'] < pages - 1 and not busy),
                    dirty_status: dirty_html(s),
-                   alignment_status: localized('needs_realign' if changes else 'aligned', s) if rows else '',
+                   alignment_status: alignment,
+                   project_model: f'{localized("model", s)} · {used_model}' if used_model else '',
                    project_title: '## ' + html.escape(project.get('name') or localized('empty_project', s)),
                    project_name: gr.update(value=project.get('name', ''), interactive=bool(project) and not busy),
                    raw_text: original_recognition(s),
@@ -329,7 +381,7 @@ def build_app(store=None, manager=None, presets=None):
                 out[downloads] = None
             return out
 
-        def translate(s, code):
+        def translate(s, code, lang=DEFAULT_LANGUAGE):
             s['locale'] = code
             labels = {theme_mode:'appearance', navigation:'navigation', project_picker:'choose_project', discard:'discard',
                       diagnostics:'diagnostics', source:'choose_recording', source_player:'playback', language:'language',
@@ -343,11 +395,11 @@ def build_app(store=None, manager=None, presets=None):
                        rename_preset:'rename', delete_preset:'delete', start:'start', rename_project:'rename', previous:'previous',
                        next_page:'next', apply_row:'apply_row', jump:'jump', preview:'preview', save:'save_edits', realign:'realign', delete_project:'delete'}
             out.update({component: gr.update(value=localized(key,s)) for component,key in buttons.items()})
-            out.update({session:s, header:f'<div id="qm-header"><h1>{localized("title",s)}</h1><p>{localized("subtitle",s)}</p></div>',
-                        local:f'<div id="qm-local">{localized("local",s)}</div>',
+            out.update({session:s, header:header_html(code),
                         navigation:gr.update(label=localized('navigation',s),choices=[(localized('new',s),'new'),(localized('projects',s),'projects')]),
                         theme_mode:gr.update(label=localized('appearance',s),choices=[(localized(k,s),k) for k in ['system','light','dark']]),
                         language:gr.update(label=localized('language',s),info=localized('language_hint',s),choices=language_choices(code)),
+                        model:gr.update(label=localized('model',s),info=localized('model_hint',s),choices=model_choices(lang,code)),
                         speaker_mode:gr.update(label=localized('speaker_mode',s),choices=[(localized('auto',s),'auto'),(localized('fixed',s),'fixed')]),
                         context:gr.update(label=localized('context',s),info=localized('context_hint',s),placeholder=localized('context_example',s)),
                         row_start:gr.update(label=localized('start_time',s),info=localized('time_hint',s)),
@@ -360,15 +412,17 @@ def build_app(store=None, manager=None, presets=None):
                         presets_group:gr.update(label=localized('presets',s)), aliases_group:gr.update(label=localized('aliases',s)),
                         raw_group:gr.update(label=localized('raw',s)),delete_group:gr.update(label=localized('delete',s)),
                         diagnostics_group:gr.update(label=localized('diagnostics',s))})
-            if (s.get('project') or {}).get('result'):
-                out[alignment_status] = localized('needs_realign' if s['project'].get('needs_realign') else 'aligned',s)
             # Gradio keeps column names inside the dataframe value as well as
             # its headers property. Update both without touching row-editor drafts.
             localized_view=view(s,include_detail=False)
-            for component in [table,page_info,aliases]:
+            for component in [table,page_info,aliases,project_model,alignment_status]:
                 out[component]=localized_view[component]
             if not s.get('source_info'):
                 out[file_info]=localized('file_info',s)
+            if s.get('model_error'):
+                out.update(message(s,error=FormError(s['model_error'])))
+            if not s.get('project_id') and not active():
+                out[status]=f'<div role="status" aria-live="polite">{localized("ready",s)}</div>'
             return out
 
         def navigate(s, begin, ending, speaker, text, destination, allow_discard):
@@ -393,14 +447,19 @@ def build_app(store=None, manager=None, presets=None):
                 changed=s['dirty'] or s['row_dirty'] or has_row_changes(s,begin,ending,speaker,text)
                 if changed and not allow_discard: raise FormError('unsaved_guard')
                 load_project(s,project_id)
+                # The editor already has this completed revision. An initial
+                # timer response must not overwrite a new keystroke on open.
+                s['last_job_state']='completed' if s['project'].get('status')=='completed' else None
                 out=view(s)
                 out.update({navigation:gr.update(value='projects'),new_panel:gr.update(visible=False),project_panel:gr.update(visible=True),discard:False})
                 out.update(message(s))
                 return out
             except Exception as error: return message(s,error=error)
 
-        def input_changed(s):
-            if selected_row(s): s['row_dirty']=True
+        def input_changed(s,begin,ending,speaker,text):
+            # Textbox.input in Gradio 6.17 listens for keypress. Compare actual
+            # values so paste, deletion and IME commits count as edits too.
+            s['row_dirty']=has_row_changes(s,begin,ending,speaker,text)
             return {session:s,dirty_status:dirty_html(s)}
 
         def aliases_changed(s, values):
@@ -470,17 +529,19 @@ def build_app(store=None, manager=None, presets=None):
                 return {preview_player:str(clip),alert:''}
             except Exception as error:return message(s,error=error)
 
-        def start_clicked(s,file,lang,prompt,split,mode,count):
+        def start_clicked(s,file,lang,prompt,split,mode,count,choice=AUTO):
             try:
                 require_idle()
                 if not file:raise FormError('need_file')
                 if s['dirty'] or s['row_dirty']:raise FormError('unsaved_guard')
-                options=make_options(lang,prompt,split,mode,count)
+                options=make_options(lang,prompt,split,mode,count,choice)
                 project_id=manager.start_transcription(str(file),options)
                 load_project(s,project_id);s['last_job_state']='running'
                 out=view(s)
                 out.update({project_picker:gr.update(choices=project_choices(),value=project_id),navigation:gr.update(value='projects'),new_panel:gr.update(visible=False),project_panel:gr.update(visible=True)})
                 out.update(message(s));return out
+            except MissingCantoneseModel:
+                return message(s,error=FormError('missing_hk'))
             except Exception as error:return message(s,error=error)
 
         def stop_clicked(s):
@@ -504,7 +565,7 @@ def build_app(store=None, manager=None, presets=None):
             if current is not None and total:caption+=' · '+localized('part',s,current=current,total=total)
             indicator='<span class="qm-spinner" aria-hidden="true"></span>' if busy else ''
             out={status:f'<div role="status" aria-live="polite">{indicator}{html.escape(caption)}</div>',stop:gr.update(interactive=busy),start:gr.update(interactive=not busy)}
-            for component in [source, language, separate, context, preset_picker, preset_name,
+            for component in [source, language, model, separate, context, preset_picker, preset_name,
                               load_preset, save_preset, rename_preset, delete_preset, confirm_preset]:
                 out[component]=gr.update(interactive=not busy)
             out[speaker_mode]=gr.update(interactive=bool(split) and not busy)
@@ -521,6 +582,8 @@ def build_app(store=None, manager=None, presets=None):
             out[diagnostics]='\n'.join(str(item) for item in logs) if isinstance(logs,list) else str(logs)
             if job_id and not s.get('project_id'):
                 load_project(s,job_id);out.update(view(s))
+            if job_id and job_id==s.get('project_id') and state not in ('completed','cancelled','failed','interrupted'):
+                s['last_job_state']='running'
             if state in ['completed','cancelled','failed','interrupted'] and state!=s.get('last_job_state'):
                 s['last_job_state']=state
                 if s.get('project_id')==target and not s['dirty'] and not s['row_dirty']:
@@ -534,14 +597,18 @@ def build_app(store=None, manager=None, presets=None):
         def initialize(s):
             out=translate(s,'en')
             running=active()
+            # A server can outlive many browser sessions and CLI runs.
+            out[project_picker]=gr.update(choices=project_choices(),value=running)
+            out[preset_picker]=gr.update(choices=preset_choices(),value=None)
             if running:
                 load_project(s,running);s['last_job_state']='running';out.update(view(s))
-                out.update({project_picker:gr.update(choices=project_choices(),value=running),
-                            navigation:gr.update(value='projects'),new_panel:gr.update(visible=False),project_panel:gr.update(visible=True)})
+                out.update({navigation:gr.update(value='projects'),new_panel:gr.update(visible=False),project_panel:gr.update(visible=True)})
             out.update(poll(s));return out
 
         def file_changed(s,path):
-            if not path:return {source_player:None,file_info:localized('file_info',s)}
+            if not path:
+                s.pop('source_info',None)
+                return {session:s,source_player:gr.update(value=None,visible=False),file_info:localized('file_info',s)}
             try:
                 probe=shutil.which('ffprobe')
                 duration=''
@@ -549,23 +616,27 @@ def build_app(store=None, manager=None, presets=None):
                     result=subprocess.run([probe,'-v','error','-show_entries','format=duration','-of','json',str(path)],capture_output=True,text=True,timeout=25,check=True)
                     seconds=float(json.loads(result.stdout)['format']['duration'])
                     duration=time_text(seconds)
+                s.pop('model_error',None)
                 s['source_info']=html.escape(Path(path).name)+' · '+duration
-                return {session:s,source_player:str(path),file_info:s['source_info'],alert:''}
+                return {session:s,source_player:gr.update(value=str(path),visible=True),file_info:s['source_info'],alert:''}
             except Exception as error:return message(s,error=error)
 
-        def preset_action(s,preset_id,name,confirm,lang,prompt,split,mode,count,action):
+        def preset_action(s,preset_id,name,confirm,lang,prompt,split,mode,count,choice,action):
             try:
                 require_idle()
                 if action=='load':
                     item=next((p for p in presets.list_presets() if p['id']==preset_id),None)
                     if not item:raise FormError('need_preset')
                     options=item['options'];number=options.get('speakers')
-                    return {language:gr.update(value=options.get('language','auto')),context:gr.update(value=options.get('context','')),
+                    spoken=options.get('language','auto')
+                    s.pop('model_error',None)
+                    return {session:s,language:gr.update(value=spoken),context:gr.update(value=options.get('context','')),
+                            model:gr.update(choices=model_choices(spoken,s['locale']),value=options.get('model',AUTO)),
                             separate:gr.update(value=options.get('separate_speakers',True)),speaker_mode:gr.update(value='fixed' if number else 'auto'),
                             speaker_count:gr.update(value=number or 2,interactive=bool(number)),preset_name:gr.update(value=item['name']),alert:''}
                 if action=='save':
                     if not name.strip():raise FormError('need_name')
-                    item=presets.save(name,make_options(lang,prompt,split,mode,count),preset_id=preset_id)
+                    item=presets.save(name,make_options(lang,prompt,split,mode,count,choice),preset_id=preset_id)
                     chosen=item['id'] if isinstance(item,dict) else preset_id
                 elif action=='rename':
                     if not preset_id:raise FormError('need_preset')
@@ -603,15 +674,31 @@ def build_app(store=None, manager=None, presets=None):
         def event(component,event_name,fn,inputs):
             return getattr(component,event_name)(fn=fn,inputs=inputs,outputs=dynamic,queue=False,api_visibility='private',show_progress='hidden')
 
-        locale.change(fn=translate,inputs=[session,locale],outputs=dynamic,queue=False,
-                      js='(state, code) => { window.QwenUI?.setLocale(code); return [state, code]; }',
+        def language_changed(lang, choice, code):
+            if choice == HK and lang != 'Cantonese':
+                choice = AUTO
+            return gr.update(choices=model_choices(lang, code), value=choice or AUTO)
+
+        def clear_model_error(s):
+            if s.pop('model_error',None):
+                return s,''
+            return gr.skip(),gr.skip()
+
+        language.input(fn=language_changed, inputs=[language,model,locale], outputs=[model],
+                       queue=False,api_visibility='private',show_progress='hidden')
+        gr.on(triggers=[language.input,model.input],fn=clear_model_error,inputs=[session],
+              outputs=[session,alert],queue=False,api_visibility='private',show_progress='hidden')
+        locale.change(fn=translate,inputs=[session,locale,language],outputs=dynamic,queue=False,
+                      js='(state, code, lang) => { window.QwenUI?.setLocale(code); return [state, code, lang]; }',
                       api_visibility='private',show_progress='hidden')
         theme_mode.change(fn=None,inputs=[theme_mode],outputs=[],queue=False,js='(mode) => { window.QwenUI?.setTheme(mode); return []; }',api_visibility='private')
         event(navigation,'input',navigate,fields+[navigation,discard])
         event(open_project,'click',open_selected,fields+[project_picker,discard])
         event(refresh_projects,'click',lambda s:{project_picker:gr.update(choices=project_choices())},[session])
         event(source,'upload',file_changed,[session,source])
-        for control in [row_start,row_end,row_speaker,row_text]:event(control,'input',input_changed,[session])
+        gr.on(triggers=[row_start.change,row_end.change,row_speaker.change,row_text.change],
+              fn=input_changed,inputs=fields,outputs=[session,dirty_status],trigger_mode='always_last',
+              queue=False,api_visibility='private',show_progress='hidden')
         event(aliases,'input',aliases_changed,[session,aliases])
         event(apply_row,'click',apply_current,fields)
         event(table,'select',select_segment,fields)
@@ -656,7 +743,7 @@ def main():
         try:
             with urllib.request.urlopen(url+'/config',timeout=1) as response:
                 existing=json.loads(response.read(1_000_000))
-            if existing.get('title')=='Meeting Transcriber':
+            if existing.get('title')==tr('title'):
                 webbrowser.open(url)
                 return
         except (OSError,ValueError):

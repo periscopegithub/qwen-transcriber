@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 from pathlib import Path
 
@@ -12,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import ui
 from project_store import PresetStore, ProjectStore
-from ui_i18n import language_choices
+from asr_models import ASR_NAMES, ASR_REPOS, AUTO, HK, QWEN, resolve_model
+from ui_i18n import STRINGS, language_choices, model_choices
 
 
 class DummyManager:
@@ -84,6 +86,31 @@ def errors(outputs):
 
 
 class OptionTests(unittest.TestCase):
+    def test_bilingual_model_choices_follow_spoken_language_only(self):
+        for locale in ['en', 'zh-Hant']:
+            for _, lang in language_choices(locale):
+                choices = model_choices(lang, locale)
+                expected = HK if lang == 'Cantonese' else QWEN
+                self.assertEqual(resolve_model(lang), expected)
+                self.assertEqual(choices[0][1], AUTO)
+                self.assertIn(ASR_NAMES[expected], choices[0][0])
+                self.assertEqual([key for _,key in choices], [AUTO,QWEN,HK] if expected == HK else [AUTO,QWEN])
+                self.assertEqual(resolve_model(lang, QWEN), QWEN)
+        with self.assertRaises(ui.FormError):
+            ui.make_options('English', 'test', False, 'auto', None, HK)
+        for pair in STRINGS.values():
+            for label in pair:
+                self.assertNotRegex(label.lower(), 'meeting|會議|会议')
+
+    def test_legacy_projects_never_attribute_old_transcripts_to_hk(self):
+        old = {'options': {'language':'Cantonese'}, 'result':{'text':'你好'}}
+        self.assertEqual(ui.project_model_name(old), ASR_NAMES[QWEN])
+        old['result']['models'] = [ASR_REPOS[QWEN]]
+        old['options']['model'] = AUTO
+        self.assertEqual(ui.project_model_name(old), ASR_NAMES[QWEN])
+        old['result']['models'] = [ASR_REPOS[HK]]
+        self.assertEqual(ui.project_model_name(old), ASR_NAMES[HK])
+
     def test_translated_choices_keep_canonical_values_and_common_order(self):
         english, chinese = language_choices('en'), language_choices('zh-Hant')
         self.assertEqual([value for _, value in english], [value for _, value in chinese])
@@ -114,7 +141,7 @@ class CallbackTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
-        self.source = self.base / '錄音 meeting.wav'
+        self.source = self.base / '錄音 sample.wav'
         with wave.open(str(self.source), 'wb') as audio:
             audio.setnchannels(1)
             audio.setsampwidth(2)
@@ -168,6 +195,70 @@ class CallbackTests(unittest.TestCase):
         row = next(row for row in self.session['segments'] if row['id'] == self.session['selected_id'])
         return [ui.time_text(row['start']), ui.time_text(row['end']), row['speaker'], row['text']]
 
+    def test_refresh_reads_current_projects_and_presets_and_identifies_comparisons(self):
+        init = callback(self.app, 'initialize')
+        projects = component(self.app, label='Saved project')
+        presets = component(self.app, label='Preset')
+        preset = self.presets.save('廣東話', {'language':'Cantonese', 'model':AUTO})
+        sample = self.store.create(self.source, {'language':'Cantonese', 'model':AUTO})
+        third = self.store.create(self.source, {'language':'Cantonese', 'model':QWEN})
+        outputs = init(ui.initial_session())
+        self.assertEqual(outputs[presets]['choices'], [('廣東話', preset['id'])])
+        options = {value: name for name, value in outputs[projects]['choices']}
+        self.assertIn(ASR_NAMES[HK], options[sample['id']])
+        self.assertIn(ASR_NAMES[QWEN], options[third['id']])
+        self.assertIn(ASR_NAMES[QWEN], options[self.project['id']])
+        self.assertEqual(len(set(options.values())), 3)
+        self.store.rename(self.project['id'], 'Renamed')
+        self.presets.rename(preset['id'], 'Updated')
+        refreshed = init(ui.initial_session())
+        self.assertIn(('Renamed', self.project['id']), refreshed[projects]['choices'])
+        self.assertEqual(refreshed[presets]['choices'], [('Updated', preset['id'])])
+        self.assertEqual(self.store.load(sample['id'])['name'], self.source.stem)
+
+    def test_default_and_manual_selection_in_ui_and_worker(self):
+        lang = component(self.app, elem_id='qm-language')
+        model = component(self.app, elem_id='qm-model')
+        self.assertEqual((lang.value,model.value), ('Cantonese',AUTO))
+        self.assertEqual(self.app.title, 'Local Transcriber')
+        self.assertIn(ASR_NAMES[HK],model.choices[0][0])
+        update = callback(self.app,'language_changed')
+        self.assertEqual(update('English',HK,'en')['value'], AUTO)
+        self.assertEqual(update('Cantonese',QWEN,'zh-Hant')['value'], QWEN)
+        self.assertIn(ASR_NAMES[QWEN],update('auto',AUTO,'en')['choices'][0][0])
+        for key, expected in [(AUTO,HK),(QWEN,QWEN),(HK,HK)]:
+            s = ui.initial_session()
+            out = callback(self.app,'start')(s,str(self.source),lang.value,'港鐵',False,'auto',2,key)
+            self.assertFalse(errors(out),out)
+            self.assertEqual(self.manager.started[-1][1]['model'],key)
+            self.assertIn(ASR_NAMES[expected],out[component(self.app,elem_id='qm-project-model')])
+            self.assertFalse(callback(self.app,'poll')(s)[model]['interactive'])
+            self.manager.stop(s['project_id'])
+            self.assertTrue(callback(self.app,'poll')(s)[model]['interactive'])
+
+    def test_missing_model_alert_is_translated_and_clearable_without_resetting_fields(self):
+        state = ui.initial_session()
+        with patch.object(self.manager, 'start_transcription', side_effect=ui.MissingCantoneseModel()):
+            out = callback(self.app,'start')(state,str(self.source),'Cantonese','港鐵',False,'auto',2,AUTO)
+        self.assertIn('Cantonese-HK is missing',errors(out)[0])
+        self.assertNotIn(component(self.app,elem_id='qm-context'),out)
+        localized = callback(self.app,'translate')(state,'zh-Hant')
+        self.assertIn('缺少 Cantonese-HK',errors(localized)[0])
+        _, cleared = callback(self.app,'clear_model_error')(state)
+        self.assertEqual(cleared,'')
+        self.assertNotIn('model_error',state)
+        self.assertIsNone(state['project_id'])
+
+    def test_legacy_preset_uses_automatic_without_changing_saved_hints(self):
+        preset = {'id':'old','name':'舊設定','options':{'language':'Cantonese','context':'  文字\nMTR  '}}
+        self.presets.path.write_text(json.dumps([preset]),encoding='utf-8')
+        out = callback(self.app,'preset_action')(self.session,'old','',False,'English','',False,'auto',2,QWEN,'load')
+        self.assertFalse(errors(out))
+        self.assertEqual(out[component(self.app,elem_id='qm-model')]['value'],AUTO)
+        self.assertIn(ASR_NAMES[HK],out[component(self.app,elem_id='qm-model')]['choices'][0][0])
+        self.assertEqual(out[component(self.app,elem_id='qm-context')]['value'],preset['options']['context'])
+        self.assertEqual(self.presets.list_presets(),[preset])
+
     def test_locale_switch_updates_labels_without_replacing_draft_values(self):
         self.session['row_dirty'] = True
         self.session['dirty'] = True
@@ -178,7 +269,10 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(self.session, expected)
         context = component(self.app, label='Recognition hints (optional)')
         row_text = component(self.app, label='Text')
-        language = component(self.app, label='Meeting language')
+        language = component(self.app, label='Spoken language')
+        model = component(self.app, label='Transcription model')
+        self.assertNotIn('value', outputs[model])
+        self.assertEqual(outputs[model]['label'], '轉寫模型')
         self.assertNotIn('value', outputs[context])
         self.assertNotIn('value', outputs[row_text])
         self.assertNotIn('value', outputs[language])
@@ -268,7 +362,8 @@ class CallbackTests(unittest.TestCase):
         outputs = callback(self.app, 'start_clicked')(fresh, str(self.source), 'Chinese', hints, True, 'fixed', 4)
         self.assertFalse(errors(outputs), outputs)
         _, options = self.manager.started[-1]
-        self.assertEqual(options, {'language': 'Chinese', 'context': hints, 'separate_speakers': True, 'speakers': 4})
+        self.assertEqual(options, {'language': 'Chinese', 'context': hints, 'separate_speakers': True, 'speakers': 4,
+                                   'model': 'auto'})
         self.assertEqual(self.store.load(fresh['project_id'])['options']['context'], hints)
 
     def test_save_flushes_unapplied_visible_row_text_and_timing(self):
@@ -329,6 +424,29 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(saved['result']['segments'][0]['text'], 'Corrected wording')
         self.assertEqual(saved['needs_realign'], ['s1'])
 
+    def test_editor_tracks_actual_changes_and_clears_flag_on_revert(self):
+        on_change = callback(self.app, 'input_changed')
+        status = component(self.app, elem_id='qm-dirty')
+        values = list(self.row_fields())
+        self.assertIn('data-unsaved="false"', on_change(self.session, *values)[status])
+        for field, value in [(0,'0.30'),(1,'1.25'),(2,'Speaker 2'),(3,'廣東話修訂'),(3,'')]:
+            edited = values.copy()
+            edited[field] = value
+            self.assertIn('data-unsaved="true"', on_change(self.session, *edited)[status])
+            self.assertIn('data-unsaved="false"', on_change(self.session, *values)[status])
+
+    def test_first_poll_after_open_never_replaces_the_editor_value(self):
+        poll = callback(self.app, 'poll')
+        editor = component(self.app, elem_id='qm-editor-text')
+        self.assertNotIn('value', poll(self.session)[editor])
+        project_id = self.project['id']
+        self.manager.start_realignment(project_id, self.project['revision'])
+        self.assertFalse(poll(self.session)[editor]['interactive'])
+        self.manager.active_id = None
+        self.manager.states[project_id] = {'state':'completed', 'stage':'completed'}
+        self.assertIn('value', poll(self.session)[editor])
+        self.assertNotIn('value', poll(self.session)[editor])
+
     def test_poll_retains_unsaved_row_when_another_job_finishes(self):
         self.session['row_dirty'] = True
         self.manager.states[self.project['id']] = {'state': 'failed', 'stage': 'failed', 'error': 'test failure'}
@@ -363,22 +481,23 @@ class CallbackTests(unittest.TestCase):
     def test_explicit_preset_callbacks_preserve_hints_and_require_delete_confirmation(self):
         action = callback(self.app, 'preset_action')
         hints = '  Names: Qwen\n提示：陳先生；HVAC。  '
-        outputs = action(self.session, None, '每週會議', False, 'Cantonese', hints, True, 'fixed', 3, 'save')
+        outputs = action(self.session, None, '每週節目', False, 'Cantonese', hints, True, 'fixed', 3, 'qwen', 'save')
         self.assertFalse(errors(outputs), outputs)
         preset = self.presets.list_presets()[0]
         self.assertEqual(preset['options']['context'], hints)
         self.assertEqual(preset['options']['language'], 'Cantonese')
-        loaded = action(self.session, preset['id'], '', False, 'English', 'discarded input', False, 'auto', 2, 'load')
+        loaded = action(self.session, preset['id'], '', False, 'English', 'discarded input', False, 'auto', 2, 'auto', 'load')
         self.assertFalse(errors(loaded), loaded)
         self.assertEqual(loaded[component(self.app, label='Recognition hints (optional)')]['value'], hints)
-        self.assertEqual(loaded[component(self.app, label='Meeting language')]['value'], 'Cantonese')
-        action(self.session, preset['id'], '新名稱', False, 'English', '', False, 'auto', 2, 'rename')
+        self.assertEqual(loaded[component(self.app, label='Spoken language')]['value'], 'Cantonese')
+        self.assertEqual(loaded[component(self.app, label='Transcription model')]['value'], 'qwen')
+        action(self.session, preset['id'], '新名稱', False, 'English', '', False, 'auto', 2, 'auto', 'rename')
         self.assertEqual(self.presets.list_presets()[0]['name'], '新名稱')
         self.assertEqual(self.presets.list_presets()[0]['options']['context'], hints)
-        rejected = action(self.session, preset['id'], '', False, 'English', '', False, 'auto', 2, 'delete')
+        rejected = action(self.session, preset['id'], '', False, 'English', '', False, 'auto', 2, 'auto', 'delete')
         self.assertTrue(errors(rejected), rejected)
         self.assertEqual(len(self.presets.list_presets()), 1)
-        removed = action(self.session, preset['id'], '', True, 'English', '', False, 'auto', 2, 'delete')
+        removed = action(self.session, preset['id'], '', True, 'English', '', False, 'auto', 2, 'auto', 'delete')
         self.assertFalse(errors(removed), removed)
         self.assertEqual(self.presets.list_presets(), [])
 

@@ -31,9 +31,13 @@
   const watchErrors = () => {
     const panel = document.getElementById("qm-alert");
     if (!panel) { if (++focusAttempts < 60) requestAnimationFrame(watchErrors); return; }
+    // Gradio updates hidden progress nodes on every timer tick. Only a
+    // newly displayed alert should move focus away from an active control.
+    let displayedError = null;
     new MutationObserver(() => {
       const error = panel.querySelector(".qm-alert.error[role='alert']");
-      if (error) error.focus({preventScroll:false});
+      if (error && error !== displayedError) error.focus({preventScroll:false});
+      displayedError = error;
     }).observe(panel, {childList:true, subtree:true});
   };
   watchErrors();

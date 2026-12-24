@@ -1,29 +1,35 @@
 """Application-owned English and Traditional Chinese strings."""
+from asr_models import ASR_NAMES, AUTO, DEFAULT_LANGUAGE, HK, QWEN, resolve_model
 
 STRINGS = {
-    'title': ('Meeting Transcriber', '會議錄音轉寫'),
-    'subtitle': ('Turn a recording into a transcript you can review and edit.', '將錄音轉成可檢閱及編輯的逐字稿。'),
-    'local': ('Local processing · Your recording stays on this PC', '本機處理 · 錄音留在這部電腦'),
+    'title': ('Local Transcriber', '本機語音轉寫'),
+    'local': ('Audio and video files stay on this PC.', '音訊和影片檔案只會在這部電腦上處理。'),
     'new': ('New transcription', '新增轉寫'), 'projects': ('Projects', '專案'),
     'navigation': ('Workspace', '工作區'), 'appearance': ('Appearance', '外觀'),
     'system': ('Follow Windows', '跟隨 Windows'), 'light': ('Light', '淺色'), 'dark': ('Dark', '深色'),
-    'recording': ('Meeting recording', '會議錄音'),
-    'choose_recording': ('Choose recording', '選擇錄音'),
-    'recording_hint': ('Choose one audio or video file. No microphone recording or cloud upload.', '選擇一個音訊或影片檔案。不使用咪高峰錄音，也不會上傳雲端。'),
-    'file_info': ('Choose a recording to begin.', '請先選擇錄音檔案。'),
-    'playback': ('Recording playback', '錄音播放'), 'settings': ('Recognition settings', '辨識設定'),
-    'language': ('Meeting language', '會議語言'),
-    'language_hint': ('Auto detects the spoken language. A language choice guides recognition, not translation.', '自動偵測實際使用的語言。指定語言會引導辨識，而不是翻譯。'),
+    'recording': ('Source file', '來源檔案'),
+    'choose_recording': ('Choose audio or video', '選擇音訊或影片'),
+    'recording_hint': ('One file at a time · M4A, MP3, WAV, MP4, MOV, MKV, FLAC, OGG, WMA or AAC', '每次選擇一個檔案 · M4A、MP3、WAV、MP4、MOV、MKV、FLAC、OGG、WMA 或 AAC'),
+    'file_info': ('No file selected.', '尚未選擇檔案。'),
+    'playback': ('Audio playback', '音訊播放'), 'settings': ('Recognition settings', '辨識設定'),
+    'language': ('Spoken language', '錄音語言'),
+    'language_hint': ('Choose Cantonese for speech that mixes Cantonese and English.', '廣東話夾雜英語的錄音，請選擇廣東話。'),
+    'model': ('Transcription model', '轉寫模型'),
+    'model_auto': ('Automatic · {name}', '自動選擇 · {name}'),
+    'model_hint': ('Automatic uses Cantonese-HK for Cantonese and Qwen3-ASR for other languages and Auto-detect.', '選擇廣東話時自動使用 Cantonese-HK，其他語言及自動偵測則使用 Qwen3-ASR。'),
+    'invalid_model': ('Choose Cantonese to use Cantonese-HK, or select Automatic.', '如要使用 Cantonese-HK，請將錄音語言設為廣東話，或改用自動選擇模型。'),
+    'missing_hk': ('Cantonese-HK is missing or incomplete. Run Download-Models.cmd or choose Qwen3-ASR-1.7B to continue.', '缺少 Cantonese-HK 模型或檔案不完整。請執行 Download-Models.cmd 下載模型，或選擇 Qwen3-ASR-1.7B 繼續轉寫。'),
+    'no_speech': ('No speech was transcribed. Check the audio and spoken language.', '未能轉寫任何語音，請檢查音訊及錄音語言。'),
     'auto': ('Auto-detect', '自動偵測'), 'Chinese': ('Mandarin Chinese', '普通話'),
     'Cantonese': ('Cantonese', '廣東話'), 'English': ('English', '英語'), 'French': ('French', '法語'),
     'German': ('German', '德語'), 'Italian': ('Italian', '意大利語'), 'Japanese': ('Japanese', '日語'),
     'Korean': ('Korean', '韓語'), 'Portuguese': ('Portuguese', '葡萄牙語'), 'Russian': ('Russian', '俄語'),
     'Spanish': ('Spanish', '西班牙語'), 'speaker_labels': ('Separate speakers', '區分講者'),
     'speaker_mode': ('Number of speakers', '講者人數'), 'fixed': ('Specify a number', '指定人數'),
-    'speaker_count': ('Speaker count', '講者人數'),
+    'speaker_count': ('Speaker count', '指定人數'),
     'context': ('Recognition hints (optional)', '辨識提示（選填）'),
-    'context_hint': ('Hints help recognize spoken words. They do not request summaries, translation, or rewritten minutes. Add names, acronyms, vocabulary, or meeting background.', '提示有助辨識實際說出的字詞，不能用來要求摘要、翻譯或改寫會議紀錄。可填寫人名、縮寫、專用詞彙或會議背景。'),
-    'context_example': ('Example: Building maintenance meeting. Terms: HVAC, lift modernization, Building A.', '例：樓宇保養會議。詞彙：空調系統、升降機更新、A 座。'),
+    'context_hint': ('Add names, acronyms or background to help recognize spoken words. Hints cannot request summaries, translation or rewriting.', '可填寫人名、縮寫、專用詞彙或背景資料，協助辨識錄音中的字詞。提示不能用來要求摘要、翻譯或改寫。'),
+    'context_example': ('Example — Hong Kong transport podcast, MTR, Admiralty, East Rail Line', '例：香港交通節目、港鐵、金鐘、東鐵綫、MTR'),
     'presets': ('Saved presets', '已儲存的設定組合'), 'preset': ('Preset', '設定組合'),
     'preset_name': ('Preset name', '設定組合名稱'), 'load_preset': ('Apply preset', '套用設定'),
     'save_preset': ('Save current settings', '儲存目前設定'), 'rename': ('Rename', '重新命名'),
@@ -64,7 +70,7 @@ STRINGS = {
     'preset_saved': ('Preset saved.', '設定組合已儲存。'), 'deleted': ('Deleted.', '已刪除。'),
     'error_title': ('Please check the following', '請檢查以下項目'),
     'error_generic': ('The action could not finish. Your inputs have been kept.', '未能完成操作。你輸入的內容已保留。'),
-    'need_file': ('Choose a recording first.', '請先選擇錄音。'),
+    'need_file': ('Choose an audio or video file first.', '請先選擇音訊或影片檔案。'),
     'need_project': ('Open a project first.', '請先開啟專案。'),
     'need_preset': ('Choose a preset first.', '請先選擇設定組合。'),
     'need_name': ('Enter a name.', '請輸入名稱。'),
@@ -89,3 +95,11 @@ def tr(key, locale='en', **kwargs):
 
 def language_choices(locale='en'):
     return [(tr('auto', locale), 'auto')] + [(tr(code, locale), code) for code in LANGUAGES]
+
+
+def model_choices(language=DEFAULT_LANGUAGE, locale='en'):
+    resolved = resolve_model(language)
+    choices = [(tr('model_auto', locale, name=ASR_NAMES[resolved]), AUTO), (ASR_NAMES[QWEN], QWEN)]
+    if resolved == HK:
+        choices.append((ASR_NAMES[HK], HK))
+    return choices

@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import transcribe
 import jobs
-from project_store import ProjectStore
+from project_store import ProjectStore, ValidationError, validate_options
+from asr_models import ASR_REPOS, AUTO, HK, HK_FILES, QWEN, model_folder
 
 
 class FakeAligner:
@@ -46,7 +47,7 @@ class BackendTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name)
-        self.source = self.folder / 'meeting sample.wav'
+        self.source = self.folder / 'audio sample.wav'
         sf.write(self.source, np.ones(16000 * 6, dtype=np.float32) * .1, 16000)
         self.store = ProjectStore(self.folder / 'projects')
 
@@ -67,6 +68,97 @@ class BackendTests(unittest.TestCase):
                                dict(id='s000002', start=2.5, end=3., text='two', speaker='Speaker 2', language='English')],
                   'models': ['Qwen/Qwen3-ASR-1.7B', 'Qwen/Qwen3-ForcedAligner-0.6B']}
         return self.store.finish_transcription(project['id'], result)
+
+    def test_defaults_and_invalid_model_settings(self):
+        opts = validate_options({})
+        self.assertEqual((opts['language'],opts['model']),('Cantonese',AUTO))
+        for lang,model in [('English', HK), ('auto', HK), ('Cantonese','../untrusted'), ('Cantonese',None)]:
+            with self.subTest(lang=lang,model=model), self.assertRaises(ValidationError):
+                validate_options({'language':lang,'model':model})
+
+    def test_cli_default_cantonese_and_explicit_models(self):
+        for args,lang,choice in [([], 'Cantonese', AUTO), (['--language','auto'],'auto',AUTO),
+                                 (['--model',QWEN],'Cantonese',QWEN),
+                                 (['--language','cantonese','--model',HK],'Cantonese',HK)]:
+            cli = ['transcribe.py',str(self.source),'--output-dir',str(self.store.root)] + args
+            with patch.object(sys,'argv',cli), patch.object(transcribe,'run_project') as run, \
+                    patch.object(transcribe,'require_recognizer') as check, \
+                    patch.object(ProjectStore,'export_paths',return_value={'speakers':'speakers.txt'}):
+                transcribe.main()
+            check.assert_called_once_with(transcribe.ROOT,HK if lang=='Cantonese' and choice!=QWEN else QWEN)
+            options = self.store.load(run.call_args.args[1])['options']
+            self.assertEqual((options['language'],options['model']),(lang,choice))
+
+    def test_real_worker_routing_and_saved_model_id_without_model_weights(self):
+        fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda:True))
+        for lang, choice, key in [('Cantonese',AUTO,HK),('Cantonese',QWEN,QWEN),('Cantonese',HK,HK),
+                                  ('auto',AUTO,QWEN),('Chinese',AUTO,QWEN),('English',AUTO,QWEN)]:
+            with self.subTest(lang=lang,choice=choice):
+                project = self.store.create(self.source,{'language':lang,'model':choice,'separate_speakers':False})
+                fake = FakeASR(language='Cantonese')
+                with patch.dict(sys.modules,{'torch':fake_torch}), \
+                        patch.object(transcribe,'gpu_session',lambda *a:contextlib.nullcontext()), \
+                        patch.object(transcribe,'load_asr',return_value=fake) as load, \
+                        patch.object(transcribe,'free_gpu'):
+                    # The automatic detection case returns Cantonese after loading multilingual Qwen.
+                    def recognize(*args, **kwargs):
+                        return original(*args, **kwargs, splitter=lambda samples,*a,**k:[(samples,0)])
+                    original = transcribe.recognize
+                    with patch.object(transcribe,'recognize',side_effect=recognize):
+                        saved = transcribe.run_project(self.store,project['id'],lambda *a,**kw:None)
+                self.assertEqual(load.call_args.kwargs['asr_key'],key)
+                self.assertEqual(fake.calls[0]['language'],None if lang == 'auto' else lang)
+                self.assertEqual(saved['result']['models'][0],ASR_REPOS[key])
+                for path in ['transcript.json','original/transcript.json']:
+                    doc = json.loads((self.store.project_dir(project['id'])/path).read_text(encoding='utf-8-sig'))
+                    self.assertEqual(doc['models'][0],ASR_REPOS[key])
+                    self.assertEqual(doc['options']['model'],choice)
+
+    def test_hk_guard_retains_quiet_speech_peaks_and_original_offsets(self):
+        silence = np.zeros(16000,dtype=np.float32)
+        room = np.random.default_rng(42).normal(0,.001,16000).astype(np.float32)
+        quiet = room.copy()
+        quiet[-220:] *= 5
+        speech = quiet * 10
+        self.assertTrue(transcribe.quiet_background(room))
+        self.assertFalse(transcribe.quiet_background(quiet))
+        self.assertFalse(transcribe.quiet_background(speech))
+        fake = FakeASR(language='Cantonese')
+        chunks = [silence,room,quiet,speech]
+        _, _, words = transcribe.recognize(np.concatenate(chunks),'Cantonese',self.folder,model=fake,
+                         splitter=lambda *a,**k:[(chunk,float(i)) for i,chunk in enumerate(chunks)])
+        self.assertEqual(len(fake.calls),2)
+        self.assertEqual([x['start'] for x in words],[2.1,3.1])
+
+    def test_hk_missing_weights_fails_clearly_without_silent_switch(self):
+        with patch.object(transcribe,'ROOT',self.folder),self.assertRaisesRegex(RuntimeError,'Download-Models.cmd'):
+            transcribe.load_speech_model('asr',asr_key=HK)
+
+    def test_hk_loading_and_inference_cpu_retries_keep_same_recognizer(self):
+        hk_path = self.folder/'models'/model_folder(ASR_REPOS[HK])
+        hk_path.mkdir(parents=True)
+        for name in HK_FILES:
+            (hk_path/name).touch()
+        initial = FakeASR()
+        initial.transcribe = Mock(side_effect=RuntimeError('CUDA out of memory'))
+        fallback = FakeASR()
+        factory = types.SimpleNamespace(from_pretrained=Mock(side_effect=[RuntimeError('CUDA out of memory'),initial]))
+        torch = types.SimpleNamespace(bfloat16='bf16',float32='fp32',set_num_threads=Mock())
+        with patch.dict(sys.modules,{'torch':torch,'qwen_asr':types.SimpleNamespace(Qwen3ASRModel=factory)}), \
+                patch.object(transcribe,'ROOT',self.folder),patch.object(transcribe,'free_gpu'), \
+                patch.object(transcribe,'available_cuda_bytes',return_value=12*transcribe.GIB), \
+                patch('psutil.virtual_memory',return_value=types.SimpleNamespace(available=32*transcribe.GIB)):
+            transcribe.load_speech_model('asr',asr_key=HK)
+        self.assertEqual([c.args[0] for c in factory.from_pretrained.call_args_list],[str(hk_path)]*2)
+        samples = np.ones(32000,dtype=np.float32)
+        hints = '  廣東話\nMTR  '
+        with patch.object(transcribe,'load_asr',side_effect=[initial,fallback]) as loader, \
+                patch.object(transcribe,'free_gpu'):
+            transcribe.recognize(samples, 'Cantonese', self.folder, context=hints,
+                         splitter=lambda *a,**k:[(samples[:16000],0),(samples[16000:],1)])
+        self.assertEqual([c.kwargs['asr_key'] for c in loader.call_args_list],[HK,HK])
+        self.assertTrue(loader.call_args.kwargs['force_cpu'])
+        self.assertEqual([(c['language'],c['context']) for c in fallback.calls],[('Cantonese',hints)]*2)
 
     def test_context_and_language_passed_to_every_chunk(self):
         model = FakeASR()
@@ -112,8 +204,9 @@ class BackendTests(unittest.TestCase):
                 # Build separate project rather than mutate recognition history.
                 project = self.store.create(self.source, {'language': 'auto', 'context': 'My hints',
                                             'separate_speakers': False, 'speakers': None})
-            def recognition(samples, language, folder, context='', emit=None):
+            def recognition(samples, language, folder, context='', emit=None, *, model_choice):
                 self.assertEqual(context, project['options']['context'])
+                self.assertEqual(model_choice, 'qwen')
                 return 'test', ['English'], [dict(start=.2, end=.8, text='test', language='English')]
             with patch.dict(sys.modules, {'torch': fake_torch}), \
                  patch.object(transcribe, 'gpu_session', lambda emit=None: contextlib.nullcontext()), \
@@ -179,7 +272,7 @@ class BackendTests(unittest.TestCase):
              patch.object(transcribe, 'free_gpu'):
             text, languages, words = transcribe.recognize(samples, 'Chinese', self.folder, context=prompt,
                             splitter=lambda *a, **k: [(samples[:16000], 0), (samples[16000:], 1)])
-        self.assertEqual(loader.call_args_list[-1].kwargs, {'force_cpu': True})
+        self.assertEqual(loader.call_args_list[-1].kwargs, {'force_cpu': True, 'asr_key': 'qwen'})
         self.assertEqual(failed.transcribe.call_args.kwargs['context'], prompt)
         self.assertEqual([call['context'] for call in fallback.calls], [prompt, prompt])
         self.assertEqual([word['start'] for word in words], [.1, 1.1])
@@ -432,6 +525,14 @@ class ManagerTests(unittest.TestCase):
     def tearDown(self):
         self.manager.shutdown()
         self.temp.cleanup()
+
+    def test_missing_hk_download_is_reported_before_copy_or_worker(self):
+        before = self.store.list_projects()
+        with patch.object(jobs, 'ROOT', self.folder), patch.object(self.manager, '_start') as start:
+            with self.assertRaisesRegex(RuntimeError,'Download-Models.cmd'):
+                self.manager.start_transcription(self.folder/'sample.wav', {'language':'Cantonese'})
+            start.assert_not_called()
+        self.assertEqual(self.store.list_projects(), before)
 
     def test_worker_startup_failure_is_structured_and_not_restarted(self):
         project_id = self.manager._start(self.project['id'], 'invalid-test-kind')

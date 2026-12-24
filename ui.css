@@ -13,10 +13,14 @@ gradio-app { display:block; width:100%; max-width:100%; min-width:0; }
 .gradio-container audio,.gradio-container video { max-width:100%; }
 .gradio-container [id^="qm-"][id$="-audio"] time,.gradio-container [id^="qm-"][id$="-audio"] button { color:var(--qm-text)!important; }
 .gradio-container .audio-container,.gradio-container .audio-player,.gradio-container .waveform-container { width:100%; max-width:100%; min-width:0; }
-#qm-header { margin-bottom:16px; }
+#qm-topbar { display:grid!important; grid-template-columns:minmax(0, 1fr) minmax(420px, 480px); align-items:center; gap:16px; margin-bottom:8px; }
+#qm-brand .html-container { padding:0!important; }
 #qm-header h1 { font-size:30px; font-weight:650; letter-spacing:-.5px; margin:0 0 4px; color:var(--qm-text); }
-#qm-header p { margin:0; color:var(--qm-muted); }
-#qm-local { background:var(--qm-soft); color:var(--qm-text); border:1px solid var(--qm-border); padding:9px 14px; border-radius:8px; font-size:14px; }
+#qm-header p { margin:0; color:var(--qm-muted); font-size:16px; }
+#qm-language, #qm-model { min-width:min(300px,100%)!important; }
+#qm-language > .container, #qm-model > .container { display:flex; flex-direction:column; height:100%; }
+#qm-language .info-text, #qm-model .info-text { flex:1; }
+#qm-main .info-text { font-size:14px; line-height:1.45; }
 #qm-sidebar { background:var(--qm-card); border:1px solid var(--qm-border); border-radius:12px; padding:18px; align-self:flex-start; }
 .qm-card { background:var(--qm-card)!important; border:1px solid var(--qm-border)!important; border-radius:12px!important; padding:20px!important; }
 .qm-card h2,.qm-card h3 { color:var(--qm-text); }
@@ -24,7 +28,7 @@ gradio-app { display:block; width:100%; max-width:100%; min-width:0; }
 #qm-status { padding:12px 16px; border:1px solid var(--qm-border); border-radius:10px; background:var(--qm-card); min-height:54px; }
 .qm-spinner { display:inline-block; width:16px; height:16px; margin-right:8px; border:2px solid var(--qm-border); border-top-color:var(--qm-primary); border-radius:50%; vertical-align:-2px; animation:qm-working 1s linear infinite; }
 @keyframes qm-working { to { transform:rotate(360deg); } }
-#qm-alert:empty { display:none; }
+#qm-alert:not(:has(.qm-alert)) { display:none; }
 .qm-alert { background:var(--qm-soft); border-left:4px solid var(--qm-focus); color:var(--qm-text); border-radius:6px; padding:12px 16px; margin:8px 0; }
 .qm-alert.error { border-left-color:var(--qm-danger); }
 .qm-alert strong { display:block; }
@@ -43,5 +47,5 @@ gradio-app { display:block; width:100%; max-width:100%; min-width:0; }
 #qm-workspace { gap:24px; align-items:flex-start; }
 #qm-main { gap:18px; min-width:0!important; max-width:100%; }
 .qm-compact { gap:10px!important; }
-@media(max-width:850px) { .gradio-container { padding:16px!important; } #qm-workspace { gap:16px; } #qm-sidebar { min-width:100%!important; } .qm-card { padding:16px!important; } #qm-header h1 { font-size:26px; } }
+@media(max-width:850px) { .gradio-container { padding:16px!important; } #qm-topbar { grid-template-columns:minmax(0,1fr); } #qm-workspace { gap:16px; } #qm-sidebar { min-width:100%!important; } .qm-card { padding:16px!important; } #qm-header h1 { font-size:26px; } }
 @media(prefers-reduced-motion:reduce) { * { transition:none!important; animation:none!important; scroll-behavior:auto!important; } }

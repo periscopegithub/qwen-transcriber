@@ -1,4 +1,4 @@
-"""Local meeting transcription: Qwen3-ASR-1.7B + Qwen forced alignment + pyannote."""
+"""Transcribe local audio or video with Qwen3-ASR, word timestamps and optional speaker labels."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,10 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+
+from asr_models import (ALIGNER_REPO, ASR_NAMES, ASR_REPOS, AUTO, DEFAULT_LANGUAGE,
+                        HK, MODEL_CHOICES, QWEN, SPEAKER_REPO, MissingCantoneseModel,
+                        model_folder, require_recognizer, resolve_model)
 
 ROOT = Path(__file__).resolve().parent
 from local_runtime import configure
@@ -282,7 +286,7 @@ def diarize(samples, speakers):
     import torch
     from pyannote.audio import Pipeline
     from pyannote.audio.pipelines.utils.hook import ProgressHook
-    model_path = ROOT / 'models' / 'speaker-diarization-community-1'
+    model_path = ROOT / 'models' / model_folder(SPEAKER_REPO)
     if not (model_path / 'config.yaml').exists():
         raise RuntimeError('Pyannote model is missing. Run HuggingFace-Login.cmd, then Download-Models.cmd.')
     device = 'cuda' if available_cuda_bytes(torch) >= 2 * GIB else 'cpu'
@@ -370,8 +374,10 @@ def diarization_worker(request_path):
         return 1
 
 
-def load_speech_model(kind, emit=None, *, force_cpu=False, reserve_bytes=None, prefer_bfloat16=False):
+def load_speech_model(kind, emit=None, *, force_cpu=False, reserve_bytes=None, prefer_bfloat16=False,
+                      asr_key=QWEN):
     """Budget against currently free VRAM, rather than the GPU's total capacity."""
+    directory = require_recognizer(ROOT, asr_key) if kind == 'asr' else ROOT / 'models' / model_folder(ALIGNER_REPO)
     import torch
     import psutil
     import qwen_asr
@@ -381,12 +387,11 @@ def load_speech_model(kind, emit=None, *, force_cpu=False, reserve_bytes=None, p
                                   reserve_bytes=reserve_bytes, prefer_bfloat16=prefer_bfloat16)
     report_memory_policy(emit, kind, policy, free_bytes, available_ram)
     factory = qwen_asr.Qwen3ASRModel if kind == 'asr' else qwen_asr.Qwen3ForcedAligner
-    model_name = 'Qwen3-ASR-1.7B' if kind == 'asr' else 'Qwen3-ForcedAligner-0.6B'
     kwargs = model_load_kwargs(torch, policy)
     if kind == 'asr':
         kwargs.update(max_inference_batch_size=1, max_new_tokens=4096)
     try:
-        model = factory.from_pretrained(str(ROOT / 'models' / model_name), **kwargs)
+        model = factory.from_pretrained(str(directory), **kwargs)
         model.local_memory_policy = dict(policy)
         return model
     except RuntimeError as error:
@@ -395,7 +400,7 @@ def load_speech_model(kind, emit=None, *, force_cpu=False, reserve_bytes=None, p
         # Retry once on CPU if another application consumed the measured budget.
         log(f'{kind}: GPU memory changed during loading; retrying on CPU.')
     free_gpu()
-    return load_speech_model(kind, emit, force_cpu=True, reserve_bytes=reserve_bytes,
+    return load_speech_model(kind, emit, force_cpu=True, asr_key=asr_key, reserve_bytes=reserve_bytes,
                              prefer_bfloat16=prefer_bfloat16)
 
 
@@ -404,8 +409,8 @@ def load_forced_aligner(emit=None, *, force_cpu=False, reserve_bytes=None, prefe
                             prefer_bfloat16=prefer_bfloat16)
 
 
-def load_asr(emit=None, *, force_cpu=False):
-    model = load_speech_model('asr', emit, force_cpu=force_cpu)
+def load_asr(emit=None, *, force_cpu=False, asr_key=QWEN):
+    model = load_speech_model('asr', emit, force_cpu=force_cpu, asr_key=asr_key)
     try:
         # Allocate the aligner only after ASR, keeping generation headroom free.
         policy = model.local_memory_policy
@@ -439,7 +444,26 @@ def aligned_items(result, offset, duration, language, speaker=None, segment_id=N
     return words
 
 
-def recognize(samples, language, folder, context='', emit=None, *, model=None, splitter=None):
+def quiet_background(chunk):
+    """Skip near-silence and steady low-level noise, keeping even brief speech peaks.
+
+    The HK recognizer can invent phrases on room tone. Work on 20 ms frames at
+    16 kHz, without trimming any chunk or shifting its recording-wide offset.
+    """
+    import numpy as np
+    if np.max(np.abs(chunk)) < 1e-4:
+        return True
+    if len(chunk) < 8000:
+        return False
+    # Include the partial last frame by overlapping the last full window.
+    frames = chunk[:len(chunk) // 320 * 320].reshape(-1, 320)
+    energy = np.mean(np.square(frames), axis=1)
+    peak = max(float(energy.max()), float(np.mean(np.square(chunk[-320:]))))
+    return peak < 0.008 ** 2 and peak < 2.0 * float(np.median(energy))
+
+
+def recognize(samples, language, folder, context='', emit=None, *, model=None, splitter=None,
+              model_choice=AUTO):
     """Recognize each chunk with the exact same context, then explicitly align it.
 
     Optional model/splitter injection is used for contract tests, not by the UI.
@@ -447,12 +471,13 @@ def recognize(samples, language, folder, context='', emit=None, *, model=None, s
     """
     import numpy as np
     language = normalize_language(language)
+    asr_key = resolve_model(language, model_choice)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     owns_model = model is None
     if model is None:
-        emit_progress(emit, 'loading_models', message='Loading speech models')
-        model = load_asr(emit)
+        emit_progress(emit, 'loading_models', message=f'Loading {ASR_NAMES[asr_key]}', asr_model=ASR_REPOS[asr_key])
+        model = load_asr(emit, asr_key=asr_key)
     if splitter is None:
         from qwen_asr.inference.utils import split_audio_into_chunks
         splitter = split_audio_into_chunks
@@ -470,7 +495,12 @@ def recognize(samples, language, folder, context='', emit=None, *, model=None, s
     try:
         for index, (chunk, offset) in enumerate(chunks, 1):
             emit_progress(emit, 'transcribing', current=index, total=len(chunks), offset_seconds=offset)
-            if len(chunk) == 0 or float(np.max(np.abs(chunk))) < 1e-5:
+            if (len(chunk) == 0 or float(np.max(np.abs(chunk))) < 1e-5
+                    or (asr_key == HK and quiet_background(chunk))):
+                log(f'Skipped part {index} (silence or steady background noise).')
+                if not pending_alignment:
+                    completed_parts = index
+                checkpoint(index, 'transcribing')
                 continue
             try:
                 result = model.transcribe(audio=(chunk, 16000), language=language, context=context,
@@ -485,7 +515,7 @@ def recognize(samples, language, folder, context='', emit=None, *, model=None, s
             if retry_on_cpu:
                 model = None
                 free_gpu()
-                model = load_asr(emit, force_cpu=True)
+                model = load_asr(emit, force_cpu=True, asr_key=asr_key)
                 result = model.transcribe(audio=(chunk, 16000), language=language, context=context,
                                           return_time_stamps=False)[0]
             texts.append(result.text)
@@ -498,7 +528,7 @@ def recognize(samples, language, folder, context='', emit=None, *, model=None, s
                 if detected not in ALIGNMENT_LANGUAGES:
                     raise UnsupportedAlignmentError(
                         f'Recognized {detected or "an unknown language"}, which is not supported by the forced aligner. '
-                        'Recognized text was preserved in recognized.txt. Choose a supported meeting language and run again.')
+                        'Recognized text was preserved in recognized.txt. Choose a supported spoken language and run again.')
                 if owns_model and getattr(model, 'alignment_deferred', False):
                     pending_alignment.append((index, chunk, offset, result.text, detected))
                     continue
@@ -597,7 +627,8 @@ def run_project(store, project_id, emit=None, *, job_id=None):
     import soundfile as sf
     project = store.load(project_id)
     options = project['options']
-    normalize_language(options.get('language'))
+    language = normalize_language(options.get('language'))
+    asr_key = resolve_model(language, options.get('model', AUTO))
     context = options.get('context', '')
     if not isinstance(context, str):
         raise ValueError('Recognition hints must be text.')
@@ -608,7 +639,8 @@ def run_project(store, project_id, emit=None, *, job_id=None):
     folder = store.project_dir(project_id)
     store.update_status(project_id, 'running', runner=runner_identity('transcribe'), active_job_id=job_id)
     try:
-        emit_progress(emit, 'preparing', message='Preparing recording')
+        log(f'Transcription model: {ASR_NAMES[asr_key]} ({ASR_REPOS[asr_key]})')
+        emit_progress(emit, 'preparing', message='Preparing recording', asr_model=ASR_REPOS[asr_key])
         source = Path(project['source_path'])
         review = folder / 'review.wav'
         emit_progress(emit, 'decoding', message='Preparing review audio')
@@ -626,7 +658,8 @@ def run_project(store, project_id, emit=None, *, job_id=None):
                 emit_progress(emit, 'diarization', message='Finding speakers')
                 turns = diarize_isolated(review, speakers, folder)
             atomic_json(folder / 'speaker_turns.json', turns)
-            text, languages, words = recognize(samples, options.get('language'), folder, context=context, emit=emit)
+            text, languages, words = recognize(samples, language, folder, context=context, emit=emit,
+                                                model_choice=asr_key)
         words.sort(key=lambda word: (word['start'], word['end']))
         if options.get('separate_speakers', True):
             label_words(words, turns)
@@ -638,8 +671,8 @@ def run_project(store, project_id, emit=None, *, job_id=None):
         result = {'source': str(source), 'duration_seconds': round(len(samples) / sample_rate, 3),
                   'languages': sorted(set(languages)), 'text': text, 'words': words, 'segments': segments,
                   'speaker_turns': turns, 'options': options,
-                  'models': ['Qwen/Qwen3-ASR-1.7B', 'Qwen/Qwen3-ForcedAligner-0.6B'] +
-                            (['pyannote/speaker-diarization-community-1'] if options.get('separate_speakers', True) else []),
+                  'models': [ASR_REPOS[asr_key], ALIGNER_REPO] +
+                            ([SPEAKER_REPO] if options.get('separate_speakers', True) else []),
                   'elapsed_seconds': round(time.monotonic() - started, 2)}
         emit_progress(emit, 'saving', message='Saving transcript')
         finished = store.finish_transcription(project_id, result, expected_revision=project.get('revision', 0))
@@ -686,7 +719,7 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
                         samples = audio.read(round((segment['end'] - segment['start']) * audio.samplerate), dtype='float32')
                         language = normalize_language(segment.get('language') or project['options'].get('language'))
                         if language is None:
-                            raise ValueError('This section has no supported detected language. Choose its meeting language before realignment.')
+                            raise ValueError('This section has no supported language. Choose the spoken language and transcribe again.')
                         try:
                             aligned = model.align(audio=(samples, audio.samplerate), text=segment['text'], language=language)[0]
                         except RuntimeError as error:
@@ -719,20 +752,27 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recording', nargs='?', help='Local audio or video file; opens a file picker when omitted')
-    parser.add_argument('--language', default=None, help='For example English, Chinese, or Cantonese; default auto-detect')
-    parser.add_argument('--context', default='', help='Names, vocabulary, and meeting background to guide recognition')
+    parser.add_argument('--language', default=DEFAULT_LANGUAGE, help='Spoken language (default Cantonese). Use auto to detect.')
+    parser.add_argument('--model', choices=MODEL_CHOICES, default=AUTO,
+                        help='Automatic uses Cantonese-HK for Cantonese and multilingual Qwen otherwise.')
+    parser.add_argument('--context', default='', help='Names, vocabulary and background to guide recognition')
     parser.add_argument('--speakers', type=int, default=None, help='Known speaker count; default auto-detect')
     parser.add_argument('--output-dir', default=None, help='Parent folder for the new transcript folder')
     parser.add_argument('--skip-diarization', action='store_true', help='Transcribe and align without speaker labeling')
     args = parser.parse_args()
     if args.speakers is not None and args.speakers < 1:
         parser.error('--speakers must be at least 1')
+    try:
+        language = normalize_language(args.language) or 'auto'
+        require_recognizer(ROOT, resolve_model(language, args.model))
+    except (ValueError, MissingCantoneseModel) as error:
+        parser.error(str(error))
     if not args.recording:
         import tkinter as tk
         from tkinter import filedialog
         window = tk.Tk()
         window.withdraw()
-        args.recording = filedialog.askopenfilename(title='Choose a meeting recording', filetypes=[('Audio or video', '*.wav *.mp3 *.m4a *.mp4 *.mkv *.flac *.ogg *.wma *.aac *.mov'), ('All files', '*.*')])
+        args.recording = filedialog.askopenfilename(title='Choose an audio or video file', filetypes=[('Audio or video', '*.wav *.mp3 *.m4a *.mp4 *.mkv *.flac *.ogg *.wma *.aac *.mov'), ('All files', '*.*')])
         window.destroy()
         if not args.recording:
             return
@@ -741,7 +781,7 @@ def main():
         parser.error('The recording must be an existing local file.')
     from project_store import ProjectStore
     store = ProjectStore(Path(args.output_dir).resolve()) if args.output_dir else ProjectStore()
-    project = store.create(media, {'language': normalize_language(args.language) or 'auto',
+    project = store.create(media, {'language': language, 'model': args.model,
                                   'context': args.context, 'separate_speakers': not args.skip_diarization,
                                   'speakers': args.speakers if not args.skip_diarization else None})
     log(f'Output folder: {store.project_dir(project["id"])}')

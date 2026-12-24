@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import psutil
+from asr_models import AUTO, DEFAULT_LANGUAGE, require_recognizer, resolve_model
 
 ROOT = Path(__file__).resolve().parent
 ACTIVE = {'created', 'queued', 'running', 'waiting_gpu', 'realigning'}
@@ -335,6 +336,8 @@ class JobManager:
         with self._guard:
             if self.active_project_id():
                 raise RuntimeError('Another recording is being processed. Stop it or wait for it to finish.')
+            key = resolve_model(options.get('language', DEFAULT_LANGUAGE), options.get('model', AUTO))
+            require_recognizer(ROOT, key)
             project = self.store.create(Path(source), options)
             return self._start(project['id'], 'transcribe')
 
