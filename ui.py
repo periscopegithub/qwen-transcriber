@@ -8,8 +8,6 @@ import math
 import os
 import shutil
 import subprocess
-import urllib.request
-import webbrowser
 from collections import Counter
 from pathlib import Path
 
@@ -738,36 +736,8 @@ def main():
     parser.add_argument('--port',type=int,default=7860)
     parser.add_argument('--no-browser',action='store_true')
     args=parser.parse_args()
-    if not args.no_browser:
-        url=f'http://127.0.0.1:{args.port}'
-        try:
-            with urllib.request.urlopen(url+'/config',timeout=1) as response:
-                existing=json.loads(response.read(1_000_000))
-            if existing.get('title')==tr('title'):
-                webbrowser.open(url)
-                return
-        except (OSError,ValueError):
-            pass
-    app=build_app()
-    cache=ROOT/'runtime'/'ui-cache'
-    cache.mkdir(parents=True,exist_ok=True)
-    theme=gr.themes.Base(primary_hue='blue',neutral_hue='slate',font=['Segoe UI','Microsoft JhengHei','system-ui','sans-serif'],font_mono=['Consolas','monospace'])
-    theme=theme.set(body_text_color='#172033',body_text_color_dark='#edf2fa',
-                    body_text_color_subdued='#526176',body_text_color_subdued_dark='#bac6d8',
-                    block_label_text_color='#526176',block_label_text_color_dark='#bac6d8',
-                    block_info_text_color='#526176',block_info_text_color_dark='#bac6d8',
-                    input_placeholder_color='#526176',input_placeholder_color_dark='#bac6d8',
-                    button_primary_background_fill='#1d4ed8',button_primary_background_fill_dark='#1d4ed8',
-                    button_primary_background_fill_hover='#1e40af',button_primary_background_fill_hover_dark='#1e40af',
-                    button_primary_text_color='#ffffff',button_primary_text_color_dark='#ffffff')
-    try:
-        app.launch(server_name='127.0.0.1',server_port=args.port,inbrowser=not args.no_browser,share=False,
-                   theme=theme,css=(ROOT/'ui.css').read_text(encoding='utf-8'),js=(ROOT/'ui.js').read_text(encoding='utf-8'),
-                   footer_links=[],show_error=False,enable_monitoring=False,strict_cors=True,
-                   allowed_paths=[str(ROOT/'Transcripts'),str(cache)],
-                   blocked_paths=[str(ROOT/'models'),str(ROOT/'.venv'),str(ROOT/'runtime'/'huggingface')])
-    finally:
-        app._qm_manager.shutdown()
+    from server import serve
+    serve(args.port, not args.no_browser)
 
 
 if __name__=='__main__':

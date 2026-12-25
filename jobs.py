@@ -295,15 +295,18 @@ class JobManager:
             self._jobs[project_id] = meta
             # Persist ownership before setting the document busy or spawning.
             _write(folder / 'job.json', meta)
-            self.store.update_status(project_id, 'queued', active_job_id=job_id,
-                                     runner={'pid': self.owner_pid, 'started': self.owner_started, 'kind': 'launcher'})
-            python = ROOT / '.venv' / 'Scripts' / 'python.exe' if os.name == 'nt' else Path(sys.executable)
+            self.store.claim(project_id, 'queued', job_id,
+                             {'pid': self.owner_pid, 'started': self.owner_started, 'kind': 'launcher'},
+                             project['revision'], launch=True)
+            # Use the launcher's interpreter, including a virtual environment
+            # stored outside the source tree. Never fall back to a system PATH.
+            python = sys.executable
             environment = os.environ.copy()
             environment.update(PYTHONUTF8='1', PYTHONUNBUFFERED='1')
             process = None
             try:
                 with log_path.open('wb') as log:
-                    process = subprocess.Popen([str(python), '-u', str(ROOT / 'worker.py'), '--request', str(request_path.resolve())],
+                    process = subprocess.Popen([python, '-u', str(ROOT / 'worker.py'), '--request', str(request_path.resolve())],
                                   cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                   env=environment, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
                 self._processes[job_id] = process
@@ -340,6 +343,12 @@ class JobManager:
             require_recognizer(ROOT, key)
             project = self.store.create(Path(source), options)
             return self._start(project['id'], 'transcribe')
+
+    def resume(self, project_id):
+        project = self.store.load(project_id)
+        if project.get('result') is not None or project['status'] in ACTIVE:
+            raise RuntimeError('Only unprocessed or interrupted recordings can resume.')
+        return self._start(project_id, 'transcribe', project['revision'])
 
     def start_realignment(self, project_id, expected_revision):
         project = self.store.load(project_id)

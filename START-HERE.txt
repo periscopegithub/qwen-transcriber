@@ -1,0 +1,39 @@
+Qwen Transcriber 2.0  ·  快速入門
+
+已安裝的 Windows 電腦
+1. 雙擊 Open-Transcriber.cmd。瀏覽器會開啟本機頁面。
+2. 在「新增轉寫」拖入一個或多個錄音，或轉到「錄音」使用麥克風。
+3. 預設「廣東話」會自動選用 Cantonese-HK。普通話、英語及「自動偵測」
+   會自動使用多語言 Qwen3-ASR-1.7B。
+4. 可在「辨識提示」加入人名和專用詞。只需逐字稿或未安裝講者模型時，
+   可關閉「區分講者」。選擇「開始轉寫」。
+5. 在「專案」重開逐字稿。對照錄音修改後，按「儲存修改」。如要同步
+   字詞時間，請按「更新字詞時間」。然後按「匯出」。
+6. 離開前請儲存並按右上角的「結束」。只關閉瀏覽器分頁，程式仍會運作。
+
+完成安裝後可離線轉寫。專案位於 Transcripts 資料夾。請勿分享整個
+程式資料夾，當中可能有錄音、逐字稿及登入資料。跨電腦請匯出 .qwenproj，
+按需要選擇是否包含音訊。「UI-GUIDE.txt」載有完整操作指南。
+
+新安裝請先參閱 README.md。Windows 需要 NVIDIA CUDA、Python 3.12、
+FFmpeg 和 ffprobe。Apple Silicon 預覽版請使用 .command 啟動檔，仍待實機驗證。
+
+Quick start for an installed Windows computer
+1. Double-click Open-Transcriber.cmd. Your browser opens the local app.
+2. Drop one or more files into New transcription or choose Record for a microphone.
+3. Cantonese is selected by default and uses Cantonese-HK. Mandarin, English
+   and Auto-detect use multilingual Qwen3-ASR-1.7B with Automatic.
+4. Type names and terms into Recognition hints. Turn off Separate speakers
+   to skip speaker analysis or if you have no speaker model. Choose Start transcription.
+5. Reopen results from Projects. Listen and correct the text, then Save edits.
+   Use Update word timestamps if you need synchronized words. Choose Export.
+6. Save and click Quit to exit. Closing the browser tab leaves the server running.
+
+You can work offline after setup. Projects live under Transcripts. Keep the
+whole app folder private. It can contain audio, transcripts and sign-in details.
+To transfer a project, export .qwenproj and decide whether to include audio.
+See UI-GUIDE.txt for editing, recording, recovery and keyboard shortcuts.
+
+For a new installation read README.md first. Windows requires NVIDIA CUDA,
+Python 3.12, FFmpeg and ffprobe. The Apple Silicon preview uses .command
+launchers and still needs verification on a Mac.

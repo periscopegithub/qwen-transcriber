@@ -1,4 +1,5 @@
 """Model-free callback regressions for the bilingual editing workspace."""
+import asyncio
 import copy
 import inspect
 import json
@@ -151,7 +152,9 @@ class CallbackTests(unittest.TestCase):
         self.presets = PresetStore(self.base / 'presets.json')
         self.manager = DummyManager(self.store)
         self.project = self.fixture_project()
-        self.app = ui.build_app(self.store, self.manager, self.presets)
+        async def build():
+            return ui.build_app(self.store, self.manager, self.presets)
+        self.app = asyncio.run(build())
         self.session = ui.initial_session()
         opened = callback(self.app, 'open')(self.session, '', '', '', '', self.project['id'], False)
         self.assertFalse(errors(opened), opened)

@@ -1,10 +1,14 @@
 @echo off
+setlocal
 cd /d "%~dp0"
 set PYTHONUTF8=1
 set GRADIO_ANALYTICS_ENABLED=False
-"%~dp0.venv\Scripts\python.exe" -u "%~dp0ui.py" %*
-if errorlevel 1 (
-  echo.
-  echo The interface could not start. See the message above.
-  pause
+if not exist ".venv\Scripts\python.exe" (
+  echo Run Setup.cmd first.
+  if not defined QWEN_NO_PAUSE pause
+  exit /b 1
 )
+".venv\Scripts\python.exe" -u ui.py %*
+set "CODE=%ERRORLEVEL%"
+if not "%CODE%"=="0" if not defined QWEN_NO_PAUSE pause
+exit /b %CODE%

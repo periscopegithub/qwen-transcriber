@@ -1,275 +1,235 @@
 <a id="top"></a>
 
-# Local Transcriber · 本機語音轉寫
+# Qwen Transcriber 2.0 · 本機語音轉寫
 
-[English](#english) | [繁體中文](#traditional-chinese)
+[English](#english) · [繁體中文](#traditional-chinese) · [User guide / 使用指南](UI-GUIDE.txt) · [Verification / 驗證紀錄](docs/verification.md)
 
 <a id="english"></a>
 
 ## English
 
-Transcribe audio and video on a Windows PC. The default **Cantonese-HK v2.1** model is tuned for Hong Kong Cantonese mixed with English. The original **Qwen3-ASR-1.7B** is available for multilingual recordings and comparison.
+Transcribe a voice memo, interview, class, podcast or video on your own computer. Open a file or record from your microphone, review the words against the audio, then export a corrected transcript. The browser workspace runs locally in English or Traditional Chinese. It works offline after setup.
 
-![Local Transcriber with Cantonese and automatic model selection](docs/images/preview-en.png)
+**Windows with NVIDIA CUDA** is the tested configuration. **Apple Silicon** is a preview using MLX. The Mac dependencies and adapter contracts have been checked from Windows. Native execution and audio capture still need testing on a physical Mac.
 
-### Features
+![English workspace with Cantonese and Automatic selected](docs/images/preview-en.png)
 
-- English and Traditional Chinese controls with Windows, light and dark themes.
-- One local audio/video file at a time, with playback, language selection, speaker separation, and optional known speaker count.
-- Optional hints for names, acronyms, vocabulary and background. Each audio chunk receives your exact text. Hints guide recognition and cannot request summaries, translation or rewriting.
-- Paginated timestamped sections, text/time/speaker editing, bounded audio previews, and speaker display names.
-- Explicitly saved presets and reopenable projects, with owned recording copies and immutable original results.
-- TXT, speaker TXT, SRT and JSON exports. Editing text or timing marks word timestamps for realignment.
-- Separate inference workers, structured progress, cancellation, revision-conflict protection, and a GPU lock shared with the CLI.
-- Memory-aware GPU/CPU offload and CPU fallback. Only one transcription model loads per recording. **Qwen3-ForcedAligner-0.6B** handles timestamps and **pyannote Community-1** provides optional speaker labels.
+### Start here
 
-### Choose a transcription model
+Already installed? Open **Open-Transcriber.cmd** on Windows or **Open-Transcriber.command** on Mac. The launcher starts the local server at `http://127.0.0.1:7860`. Launching again opens the running instance.
 
-**Spoken language** defaults to **Cantonese**. **Transcription model** defaults to **Automatic** and displays the model it will use.
+1. Choose **New transcription** and drop one or more files, or choose **Record**. iPhone Voice Memos in M4A and videos in MOV are supported when FFmpeg can decode their audio.
+2. Check **Spoken language**. The default is **Cantonese**. **Automatic** selects Cantonese-HK for explicit Cantonese and multilingual Qwen3-ASR-1.7B for all other choices, including Auto-detect.
+3. Leave **Separate speakers** on for anonymous labels if Community-1 is installed. Enter a known count or leave it blank. Turn the switch off for a single voice or to skip Community-1.
+4. Type names and vocabulary into **Recognition hints**, for example `Alice Chan, HKEX, annual results`. Choose **Start transcription**. For several recordings, choose settings per file or **Apply settings to all**.
+5. Review the waveform and timestamped sections. Choose **Save edits**, then **Export**. Use **Project details → Transcribe again** to try another model on the same recording. Each run creates a separate project. In **Projects**, select two results and choose **Compare two**.
 
-| Spoken language | Automatic selection |
-| --- | --- |
-| Cantonese, including speech mixed with English | Cantonese-HK v2.1 |
-| English, Mandarin Chinese or any other listed language | Qwen3-ASR-1.7B |
-| Auto-detect | Qwen3-ASR-1.7B detects the language and transcribes the file |
+**Stop job** cancels the current worker. **Pause queue** lets that job finish and holds the rest. **Quit** shuts down the local app and its workers. You can also press Ctrl+C in the launcher console. Closing the browser tab leaves the server running. Microphone capture ends when the recording tab closes.
 
-Choose **Qwen3-ASR-1.7B** manually to compare the original model on the same Cantonese audio. Each run creates a separate project. When projects share a name, the picker shows the model beside each name. The exported JSON also identifies the model used.
+### Models and language
 
-Presets remember the language and model setting. A manual selection of **Cantonese-HK v2.1** returns to **Automatic** if you switch away from Cantonese.
+| Model | Intended use | Windows download | Mac download |
+| --- | --- | ---: | ---: |
+| [Cantonese-HK v2.1](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK) | Hong Kong Cantonese, including English words | 4.1 GB | [2.5 GB, MLX 8-bit](https://huggingface.co/AFewWordsFromLeo/Qwen3-ASR-1.7B-Cantonese-HK-MLX-8bit) |
+| [Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | Multilingual speech, Auto-detect or a Cantonese comparison | 4.7 GB | 2.5 GB |
+| [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) | Optional smaller recognizer | 1.9 GB | 1.0 GB |
+| [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) | Optional alternative recognizer | 3.1 GB | 3.1 GB |
+| [Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) | Word or character times after recognition | 1.8 GB | 1.3 GB |
+| [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) | Optional speaker separation, requires access approval | 33 MB | 33 MB |
 
-If the language is unknown, choose **Auto-detect**. For a known Cantonese recording, select **Cantonese** directly. Long pauses and room noise can produce spurious text. The app skips silence and screens out quiet, steady noise for Cantonese-HK. Review important names, numbers and passages against the audio.
+Sizes are rounded from the files in the [pinned catalog](model_catalog.json). The two 0.6B models have different jobs. The smaller recognizer and Whisper are downloaded only when selected for installation. **Models** shows the repository, revision, size and availability. Use **Verify** for an offline integrity check, **Repair** to fetch fresh files or **Load** to warm a recognizer for live drafts. A warm model unloads after five idle minutes or before a full transcription. The UI, command line and word realignment share the inference lock.
 
-### Requirements
+There are 30 spoken-language choices plus Auto-detect. Word alignment supports **Cantonese, Mandarin Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish**. Other languages retain the text and approximate sections. Approximate timings are marked, with word data and subtitle export withheld. If the language was detected incorrectly, choose the language explicitly and transcribe again.
 
-The tested environment is **Windows, Python 3.12 and an NVIDIA CUDA-capable GPU**, with PyTorch 2.8.0 + CUDA 12.8. The runner requires CUDA even when a model falls back to CPU.
+Each Qwen audio chunk receives your exact hints. The Windows adapter uses `context` and MLX uses `system_prompt`. Whisper uses its own prompt tokenizer and has a shorter limit. Hints help recognize spoken words. They do not request summaries, translation, or rewritten minutes.
 
-Allow disk space for the Python environment, four separately downloaded models, source files and review audio. The Cantonese-HK download adds about 4.1 GB. Available GPU memory and RAM determine performance.
+**HK Traditional** converts Cantonese character forms while retaining the original wording. **Original recognition** turns conversion off. Review proposed spellings, glossary matches, Jyutping and spoken alternatives individually. Listen before accepting. A formal sentence such as 「我們明天不能出席」 remains formal unless you approve changes. Recognition and speaker labels can be wrong, especially with overlapping speech, names, background noise and long pauses.
 
-Install FFmpeg and FFprobe on `PATH`. You can also place the tested Windows FFmpeg 7.1.1 shared build in the following folder.
+### Install or update
 
-```text
-runtime/ffmpeg/ffmpeg-7.1.1-full_build-shared/bin/
-```
+Use a writable folder and **Python 3.12**. Keep the existing `Transcripts`, `models` and `runtime` folders when upgrading. Quit the old app and back up your projects before replacing application files. The first write to an older project saves its prior manifest as `project.v1.json`. Setup uses the network for dependencies and the [Noto Sans HK font and license](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanshk). Model downloads are separate.
 
-The optional TorchCodec file reader can have Windows DLL compatibility issues. Application inference uses FFmpeg-decoded waveforms instead.
+#### Windows
 
-### Installation
+Use 64-bit Windows, an NVIDIA GPU with a CUDA 12.8 compatible driver and FFmpeg with ffprobe on PATH. The existing shared FFmpeg build under `runtime/ffmpeg/ffmpeg-7.1.1-full_build-shared/bin/` also works. The runner needs CUDA even if low free memory requires partial CPU offload. Allow about 11 GB for the standard model files, plus the Python environment, source copies, review audio and exports.
 
-Clone this repository and run the following commands in PowerShell from its directory.
+Run in PowerShell from the repository folder.
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Setup.cmd
+.\Download-Models.cmd --only core
+.\Open-Transcriber.cmd
 ```
 
-`requirements.txt` pins direct dependencies. `requirements-lock.txt` records the full tested environment.
+Setup uses the official PyTorch CUDA index followed by [the Windows lock](requirements-lock.txt). `core` installs the two standard recognizers and aligner. For an existing installation, run Setup to install new dependencies. Verify existing models before downloading them again.
 
-Complete these steps to install the models.
+#### Apple Silicon preview
 
-1. Accept the access conditions for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) with your own Hugging Face account.
-2. Create a read token with access to that model.
-3. Run `HuggingFace-Login.cmd` and enter the token in its local console. It is stored under ignored `runtime/huggingface/`, never in application source.
-4. Run `Download-Models.cmd` to download both recognizers, the forced aligner and the speaker model. This step needs internet access.
-5. Run `Check-Setup.cmd` to test GPU computation and load both recognizers in turn offline.
+Use native arm64 Python 3.12 on macOS 15 or newer with at least 16 GB of unified memory. Install FFmpeg and ffprobe first. With Homebrew, use `brew install python@3.12 ffmpeg`. The [Mac lock](requirements-mac-lock.txt) uses MLX Audio for Qwen, MLX Whisper for Whisper, and PyTorch on CPU for pyannote.
 
-**Upgrading an existing installation** with the original models already present? After updating the source, download just the new model once. No additional Hugging Face login is required for this public model.
-
-```powershell
-.\.venv\Scripts\python.exe download_models.py --only cantonese-hk
+```bash
+bash Setup.command
+./Download-Models.command --only core
+./Open-Transcriber.command
 ```
 
-This downloads the pinned [Koelony v2.1 Transformers weights](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK/tree/0b047e88d6f3b3521874a5ba7b76b963731d1516) and their supporting files, skipping the duplicate ComfyUI weights. The original model stays in its own folder.
+Setup makes the launchers executable. When updating between platforms, install the matching environment and model files separately on each computer. Use a portable project to move work.
 
-Model weights, FFmpeg binaries, credentials, recordings, and transcripts are **not included** in this repository. Model availability and gated access remain subject to upstream requirements.
+#### Enable speaker labels
 
-### Run and stop
+1. Accept the [Community-1 access conditions](https://huggingface.co/pyannote/speaker-diarization-community-1) in your own Hugging Face account.
+2. Create a [read-only token](https://huggingface.co/settings/tokens) with access to the approved model. Open **HuggingFace-Login** using the extension for your platform and paste it into the local prompt. The token is stored under `runtime/huggingface/`. Keep it private.
+3. Choose **Models → Speaker separation → Download** or run **Download-Models** with `--only pyannote`. Running the downloader without arguments installs the standard recognizers, aligner and Community-1.
+4. Run **Check-Setup** to perform a GPU calculation and load installed models sequentially offline. Missing optional recognizers do not block the standard installation.
 
-Double-click **Open-Transcriber.cmd** to open `http://127.0.0.1:7860`. Reopening the launcher reconnects to an existing instance.
+### Review, export and transfer
 
-Choose an audio or video file, check **Spoken language**, adjust speaker settings and add optional hints. Select **Start transcription**. The interface language changes the controls without translating your audio.
+- **Record** asks for microphone access after a click. A live draft may lag. Pause and continue as needed. Stop to transcribe the whole recording with your selected settings. After interruption, recover acknowledged audio from Record and check the end.
+- **Queue** runs one recording at a time. Reorder or remove waiting items, inspect diagnostics, stop a job or resume from compatible checkpoints. A restarted server leaves pending work paused. Refreshing the browser reconnects to running work.
+- **Editor** has 50 sections per page, waveform navigation, synchronized words, speed and repeat, bounded previews, find and replace, split and merge, speaker management, undo, redo, drafts and saved revision history. Sections must be chronological, non-overlapping and at most 180 seconds.
+- Editing text or time makes word times stale. Speaker changes preserve them. JSON uses `words: null` and lists `needs_realign` until **Update word timestamps** succeeds. Cancelling leaves the saved corrections intact. A stale browser tab cannot overwrite a newer revision.
+- **Export** offers plain TXT, speaker TXT, DOCX, searchable PDF, XLSX, SRT, WebVTT, JSON and `.qwenproj`. Multiple selections download together as a ZIP. Choose a filename, document title, heading language and applicable speaker/time options. Use **Save as** where the browser supports it.
+- **Portable project** imports as a new independent project. Review audio, hints and glossary are opt-in. The original text and speaker names are included. Relink a matching recording to restore playback and realignment if you omitted audio. This is a one-way copy. Revisions on two computers do not synchronize.
 
-**Stop processing** cancels the owned inference worker. To exit the application, press **Ctrl+C** in the launcher console, then close it. Closing a browser tab does not stop the server. The app does not install a Windows startup task.
+### Privacy and storage
 
-See [UI-GUIDE.txt](UI-GUIDE.txt) for editing, presets, saved projects, and realignment.
+The server listens on `127.0.0.1` only. Public sharing and analytics are disabled. The browser sends the recording to the local app. Inference uses local model files. Setup, sign-in, downloads and repairs need network access.
 
-#### CLI
+`Transcripts/<project-id>/` contains the source copy, review WAV where available, settings, original recognition, saved revisions and local output files. Review audio uses about 115 MB per hour. `runtime/` holds local caches, queue state, recordings awaiting recovery, logs, presets, glossary and credentials. Interface preferences and optional recovery drafts stay in the current browser profile. These files are local and unencrypted. Keep the installation folder private. Review JSON and portable exports for sensitive speech, original wording and speaker names before sharing. Only explicitly chosen hints, glossary and portable audio are added to shared exports.
 
-```powershell
-.\.venv\Scripts\python.exe transcribe.py "C:\path\voice-memo.m4a"
-.\.venv\Scripts\python.exe transcribe.py "C:\path\voice-memo.m4a" --language Cantonese --model qwen
-.\.venv\Scripts\python.exe transcribe.py "C:\path\interview.wav" --language English --speakers 2 --context "MTR, Admiralty"
-.\.venv\Scripts\python.exe transcribe.py "C:\path\lecture.mp4" --language auto --skip-diarization
-```
+### Command line
 
-The CLI uses the same Cantonese default. `--model` accepts `auto`, `qwen` or `cantonese-hk` (Cantonese only). `Transcribe.cmd` also provides a file picker. Results live in unique project directories under `Transcripts/`.
-
-### Editing and privacy
-
-Editing preserves original machine results under each project's `original/` directory. Saved corrections drive current exports. If text or timing changes, JSON exposes `words: null` and `needs_realign` until **Update word timestamps** succeeds. Saved corrections survive a failure or cancellation. Revision checks prevent an older browser tab from overwriting newer edits.
-
-Runtime inference is configured offline after setup. The UI binds to `127.0.0.1`, with public sharing and analytics disabled. File serving permits project/cache files and blocks model, credential, and environment directories. Projects and explicitly saved presets can contain sensitive text. They remain local and Git ignores them.
-
-### Tests and validation
+The Windows examples also work on Mac with `.venv/bin/python` in place of `.\.venv\Scripts\python.exe`.
 
 ```powershell
+.\.venv\Scripts\python.exe transcribe.py "memo.m4a" "interview.mov" --context "HKEX, FKP" --export docx,pdf,xlsx
+.\.venv\Scripts\python.exe transcribe.py "memo.m4a" --model qwen --skip-diarization
+.\.venv\Scripts\python.exe transcribe.py "panel.wav" --language English --speakers 2 --export srt,vtt
+.\.venv\Scripts\python.exe transcribe.py --resume PROJECT_ID
+.\.venv\Scripts\python.exe transcribe.py --export-project PROJECT_ID --export qwenproj --include-audio
+.\.venv\Scripts\python.exe check_setup.py --load-models --verify
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The automated tests use mocks and isolated subprocesses without downloading models or running GPU inference. They cover model selection, language and hint forwarding, presets, exports, editing, worker recovery, cancellation and GPU locking.
+`--model` accepts `auto`, `cantonese-hk`, `qwen`, `qwen-0.6b` and `whisper-large-v3`. `--language auto` enables language detection. `--script original` preserves unconverted output. Use the same `--output-dir` to reopen CLI projects stored outside the default folder. An export uses a unique filename in its `Exports` directory. The CLI format names are `txt,speakers,docx,pdf,xlsx,srt,vtt,json,qwenproj`.
 
-A separate browser integration run used a 67.542-second synthetic English recording with two voices to check speaker labels, timestamps across chunks, editing, exports and realignment. Test recordings and local verification records are excluded from the repository.
-
-Both recognizers were also tested on the same Cantonese M4A files, assembled from [FLEURS Hong Kong Cantonese samples](https://huggingface.co/datasets/FluidInference/fleurs-full/tree/main/yue_hant_hk). The checks covered automatic routing, a manual override, English vocabulary hints, reopening projects, edits and realignment.
-
-The UI was checked in both languages/themes, at narrow widths and 200% layout scaling, with keyboard focus, composition-key events, reduced motion, contrast checks, and conflicting edits from two tabs.
-
-### Scope and upstream projects
-
-V1 edits existing sections only. Section split/merge, waveform editing, batch processing, summaries, and translation are not included. Automatic speaker IDs do not identify real people.
-
-- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)
-- [Koelony Cantonese-HK v2.1](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK)
-- [Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)
-- [pyannote.audio](https://github.com/pyannote/pyannote-audio)
-- [Gradio](https://github.com/gradio-app/gradio)
-
-This is an independent application integrating those projects. Upstream packages and model weights retain their respective licenses and access terms. This repository does not redistribute them. No application source-code license has been selected yet.
-
----
+[Back to top](#top)
 
 <a id="traditional-chinese"></a>
 
 ## 繁體中文
 
-在 Windows 電腦上將音訊或影片轉成逐字稿。預設的 **Cantonese-HK v2.1** 專為香港廣東話及夾雜英語的語音而設。你也可使用原版 **Qwen3-ASR-1.7B** 處理其他語言，或比較兩個模型的轉寫結果。
+在自己的電腦上將語音備忘錄、訪問、課堂錄音、Podcast 或影片轉成文字。可以匯入檔案，亦可用麥克風錄音。對照聲音修訂逐字稿後，即可匯出所需格式。介面支援繁體中文、英文及淺色／深色外觀。完成安裝及模型下載後，可離線使用。
 
-![本機語音轉寫的繁體中文介面，預設廣東話及自動選擇模型](docs/images/preview-zh.png)
+**Windows 配合 NVIDIA CUDA** 已在實機測試。**Apple Silicon 版本為預覽版**，採用 MLX。在 Windows 上已檢查 Mac 套件相依性和模型介面的參數，仍須在 Mac 實機驗證轉寫及錄音。
 
-### 功能
+![繁體中文深色介面，預設廣東話及自動選擇模型](docs/images/preview-zh.png)
 
-- 英文及繁體中文介面；外觀可跟隨 Windows，或手動選擇淺色／深色。
-- 每次處理一個本機音訊或影片檔，支援播放、指定錄音語言、區分講者及設定講者人數。
-- 可填寫人名、縮寫、專用詞彙及背景資料作為辨識提示。每段錄音均會收到完全相同的提示。提示不能用來要求摘要、翻譯或改寫。
-- 分頁顯示含時間標記的段落，可修改文字、時間及講者，試聽指定段落，並設定講者顯示名稱。
-- 設定組合須明確按下儲存才會保留；本機專案可重新開啟，包含錄音副本及保留不變的原始辨識結果。
-- 可匯出純文字 TXT、含講者標籤的 TXT、SRT 及 JSON。修改文字或時間後，相關字詞時間會標示為需要重新對齊；重新對齊全部成功後才一次儲存。
-- 推論在獨立工作程序執行，提供處理進度、取消及版本衝突保護；圖形介面與命令列共用 GPU 鎖，避免同時執行 GPU 工作。
-- 按可用記憶體分配 GPU 及 CPU 資源。每次只載入一個轉寫模型，另以 **Qwen3-ForcedAligner-0.6B** 對齊字詞時間，並可選用 **pyannote Community-1** 區分講者。
+### 快速開始
 
-### 選擇轉寫模型
+已安裝的用戶可在 Windows 雙擊 **Open-Transcriber.cmd**，或在 Mac 開啟 **Open-Transcriber.command**。程式會在 `http://127.0.0.1:7860` 開啟本機介面。再次執行啟動檔可連回現有程式。
 
-「**錄音語言**」預設為「**廣東話**」。「**轉寫模型**」預設為「**自動選擇**」，旁邊會顯示即將使用的模型。
+1. 進入「**新增轉寫**」，拖入一個或多個檔案，或選擇「**錄音**」。支援 iPhone 語音備忘錄常用的 M4A 和影片常用的 MOV，實際能否讀取視乎 FFmpeg 支援的音訊編碼。
+2. 「**錄音語言**」預設為「廣東話」。「**自動選擇**」會在指定廣東話時使用 Cantonese-HK，其餘語言和「自動偵測」則使用多語言 Qwen3-ASR-1.7B。
+3. 安裝 Community-1 後，可開啟「**區分講者**」並輸入已知人數。留空可自動偵測。只有一位講者或尚未安裝講者模型時，可關閉這個選項。
+4. 在「**辨識提示**」填寫人名、縮寫、詞彙或背景，例如「陳美玲、港交所、全年業績」。選擇「**開始轉寫**」。多個檔案可分別設定，亦可選擇「套用至所有檔案」。
+5. 對照波形及時間標記檢閱逐字稿，然後「**儲存修改**」及「**匯出**」。在「專案詳情」選擇「重新轉寫」，可以同一錄音試用另一個模型。每次都會建立獨立專案。在「專案」勾選兩項即可並排比較。
 
-| 錄音語言 | 自動選擇的模型 |
-| --- | --- |
-| 廣東話，包括夾雜英語的錄音 | Cantonese-HK v2.1 |
-| 英語、普通話或其他列出的語言 | Qwen3-ASR-1.7B |
-| 自動偵測 | 由 Qwen3-ASR-1.7B 偵測語言並完成轉寫 |
+「**停止工作**」只取消目前工作。「**暫停佇列**」會讓目前工作完成，其他工作則暫停。按「**結束**」可關閉本機程式和背景工作，也可在啟動視窗按 Ctrl+C。只關閉瀏覽器分頁，伺服器仍會運作。關閉錄音分頁則會停止擷取麥克風聲音。
 
-如想比較兩個模型，可用同一段廣東話錄音，手動選取 **Qwen3-ASR-1.7B** 再轉寫一次。每次轉寫都會建立獨立專案。如有同名專案，清單會在名稱旁顯示所用的模型，匯出的 JSON 亦會記錄實際使用的模型。
+### 模型及語言
 
-已儲存的設定組合會保留語言和模型選項。手動指定 **Cantonese-HK v2.1** 後，如改選其他語言，模型會回復「自動選擇」。
+| 模型 | 用途 | Windows 下載量 | Mac 下載量 |
+| --- | --- | ---: | ---: |
+| [Cantonese-HK v2.1](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK) | 香港廣東話及中英夾雜的錄音 | 4.1 GB | [2.5 GB，MLX 8-bit](https://huggingface.co/AFewWordsFromLeo/Qwen3-ASR-1.7B-Cantonese-HK-MLX-8bit) |
+| [Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | 多語言、自動偵測、比較廣東話結果 | 4.7 GB | 2.5 GB |
+| [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) | 可選的較小型辨識模型 | 1.9 GB | 1.0 GB |
+| [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) | 可選的另一款辨識模型 | 3.1 GB | 3.1 GB |
+| [Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) | 辨識後將字詞對應至錄音時間 | 1.8 GB | 1.3 GB |
+| [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) | 可選的講者分離功能，須先獲授權 | 33 MB | 33 MB |
 
-如果不確定錄音語言，可選「自動偵測」。已知是廣東話的話，請直接選擇「廣東話」。長時間停頓或環境雜音可能導致模型產生多餘文字。程式會略過無聲部分，使用 Cantonese-HK 時亦會過濾微弱而穩定的背景聲。重要人名、數字及內容仍宜對照錄音核實。
+下載量按[已指定版本的檔案清單](model_catalog.json)估算。兩個 0.6B 模型用途不同。小型辨識模型和 Whisper 只會在你選擇安裝時下載。「模型」頁會顯示來源、版本、大小及狀態。可離線「驗證」檔案，或按「修復」重新下載。按「載入」可為即時草稿預載模型。閒置五分鐘或開始完整轉寫時，程式會自動卸載。介面、命令列和字詞對齊共用同一把運算鎖，依次執行。
 
-### 系統要求
+提供 30 種指定語言及「自動偵測」。字詞時間對齊支援 **廣東話、普通話、英語、法語、德語、意大利語、日語、韓語、葡萄牙語、俄語和西班牙語**。其他語言會保留文字並標示約略段落時間，不提供字詞時間或字幕匯出。如偵測錯誤，請指定正確語言後重新轉寫。
 
-已測試環境為 **Windows、Python 3.12 及支援 CUDA 的 NVIDIA GPU**，使用 PyTorch 2.8.0 + CUDA 12.8。目前即使個別模型改用 CPU，工作程序仍要求 CUDA 可用，因此**不支援只有 CPU 的電腦**。
+程式會把完整的辨識提示傳到每個 Qwen 音訊片段。Windows 使用 `context`，MLX 使用 `system_prompt`。Whisper 使用本身的提示編碼，長度限制較短。提示有助辨識錄音中的詞語，不能要求摘要、翻譯或改寫紀錄。
 
-請預留足夠磁碟空間，存放 Python 環境、四個須另行下載的模型、來源檔案及檢閱用音訊。Cantonese-HK 額外佔用約 4.1 GB。處理速度取決於可用 GPU 記憶體及 RAM。
+「**香港繁體**」會轉換廣東話字形，保留原來用詞。選擇「保留原始辨識結果」可關閉轉換。用詞、詞彙表、粵拼相同或相近的建議均須逐項確認。可先試聽再決定是否接受。例如「我們明天不能出席」會保留原有書面語，除非你確認修改。多人同時說話、人名、背景雜音和長時間停頓均可能影響準確度。
 
-請安裝 FFmpeg 及 FFprobe，並將其加入 `PATH`。已測試的 Windows 解碼環境使用相容的 FFmpeg 7.1.1 shared build；也可將它放在以下位置：
+### 安裝或更新
 
-```text
-runtime/ffmpeg/ffmpeg-7.1.1-full_build-shared/bin/
-```
+請使用可寫入的資料夾及 **Python 3.12**。升級前先結束舊程式並備份專案。替換程式檔案時保留 `Transcripts`、`models` 及 `runtime` 資料夾。首次寫入舊版專案時，程式會將原有專案資料備份至 `project.v1.json`。安裝套件和 [Noto Sans HK 字型及授權文件](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanshk)需要網絡連線。模型另行下載。
 
-選用的 TorchCodec 檔案讀取器可能遇到 Windows DLL 相容性問題。本程式的推論流程改用 FFmpeg 解碼後的音訊波形。
+#### Windows
 
-### 安裝
+需要 64 位元 Windows、支援 CUDA 12.8 的 NVIDIA 顯示卡驅動程式，以及 PATH 內的 FFmpeg 和 ffprobe。亦可使用放在 `runtime/ffmpeg/ffmpeg-7.1.1-full_build-shared/bin/` 的現有共用版本。即使部分運算因顯示記憶體不足而交由 CPU 處理，程式仍需 CUDA。標準模型約佔 11 GB，另須預留 Python 環境、錄音副本、播放音訊及匯出檔案所需空間。
 
-複製此儲存庫到電腦後，在其目錄開啟 PowerShell 並執行：
+在專案資料夾開啟 PowerShell 執行以下指令。
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Setup.cmd
+.\Download-Models.cmd --only core
+.\Open-Transcriber.cmd
 ```
 
-`requirements.txt` 固定直接依賴套件的版本；`requirements-lock.txt` 記錄完整的已測試環境。
+安裝程式先從 PyTorch 官方 CUDA 套件庫安裝，再使用 [Windows 鎖定版本清單](requirements-lock.txt)。`core` 包含兩個標準辨識模型及字詞對齊模型。如屬升級，可先執行 Setup 安裝新增套件，然後驗證現有模型。
 
-下載講者模型前，請先完成以下步驟：
+#### Apple Silicon 預覽版
 
-1. 使用自己的 Hugging Face 帳戶，接受 [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) 的存取條件。
-2. 建立具有該模型存取權限的唯讀存取權杖（read token）。
-3. 執行 `HuggingFace-Login.cmd`，在本機命令視窗輸入權杖。權杖只會存放在 Git 忽略的 `runtime/huggingface/`，不會寫入應用程式原始碼。
-4. 執行 `Download-Models.cmd`，下載兩個轉寫模型、字詞時間對齊模型及講者區分模型。此步驟需要連接互聯網。
-5. 執行 `Check-Setup.cmd`，測試 GPU 運算及依次離線載入兩個轉寫模型。
+需要 macOS 15 或以上、原生 arm64 Python 3.12 及最少 16 GB 統一記憶體。先安裝 FFmpeg 和 ffprobe。如使用 Homebrew，可執行 `brew install python@3.12 ffmpeg`。[Mac 鎖定版本清單](requirements-mac-lock.txt)採用 MLX Audio 執行 Qwen、MLX Whisper 執行 Whisper，講者分離則由 PyTorch 在 CPU 執行。
 
-**升級現有安裝**時，如電腦已有原版模型，更新程式碼後只需下載新增的模型一次。此公開模型無須另行登入 Hugging Face。
-
-```powershell
-.\.venv\Scripts\python.exe download_models.py --only cantonese-hk
+```bash
+bash Setup.command
+./Download-Models.command --only core
+./Open-Transcriber.command
 ```
 
-程式會下載指定版本的 [Koelony v2.1 Transformers 模型](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK/tree/0b047e88d6f3b3521874a5ba7b76b963731d1516)及所需檔案，略過重複的 ComfyUI 權重。原版模型會保留在獨立的資料夾。
+Setup 會為啟動檔設定執行權限。跨平台工作時，請在兩部電腦分別安裝相應的環境及模型，再使用可攜式專案傳送逐字稿。
 
-此儲存庫**不包含**模型權重、FFmpeg 執行檔、憑證、錄音或逐字稿。模型是否可下載，以及受限制模型的存取權限，仍須符合上游要求。
+#### 啟用講者標籤
 
-### 啟動及停止
+1. 使用自己的 Hugging Face 帳戶接受 [Community-1 使用條款](https://huggingface.co/pyannote/speaker-diarization-community-1)。
+2. 建立可讀取已獲批准模型的[唯讀權杖](https://huggingface.co/settings/tokens)。執行所屬平台的 **HuggingFace-Login**，只在本機提示中貼上權杖。權杖儲存於 `runtime/huggingface/`，請妥善保管。
+3. 在「模型 → 講者分離」選擇「下載」，或以 `--only pyannote` 執行 **Download-Models**。不加參數會下載標準辨識模型、對齊模型及 Community-1。
+4. 執行 **Check-Setup**，離線檢查 GPU 運算並逐一載入已安裝的模型。未安裝可選的辨識模型不會影響標準設定。
 
-按兩下 **Open-Transcriber.cmd**，即可開啟 `http://127.0.0.1:7860`。如果程式已在執行，再次開啟啟動器會連接現有實例。
+### 檢閱、匯出及轉移
 
-選擇音訊或影片檔案，確認「錄音語言」、講者設定及選填的辨識提示，再按「開始轉寫」。切換介面語言只會更改控制項的標籤，不會翻譯錄音內容。
+- **錄音**會在按下相關按鈕後才要求麥克風權限。即時草稿可能稍有延遲。可暫停及繼續，停止後會按所選設定重新轉寫整段錄音。如錄音中斷，可在「錄音」復原已確認儲存的聲音，並檢查末段是否完整。
+- **工作佇列**每次處理一個錄音。可調整等候次序、移除項目、檢視診斷記錄、停止或從相符的進度繼續。重新啟動伺服器後，等候中的工作會暫停。重新整理分頁可連回正在進行的工作。
+- **編輯器**每頁顯示 50 段，提供波形跳轉、字詞同步、調速、重複、試聽、搜尋及取代、分割及合併段落、管理講者、復原、重做、草稿及修訂記錄。段落必須按時間排序，不得重疊，每段最長 180 秒。
+- 修改文字或時間後，字詞時間須重新對齊。更改講者可保留原有時間。成功更新前，JSON 以 `words: null` 及 `needs_realign` 列出有待更新的段落。取消不會刪除已儲存的更正。舊分頁無法覆寫較新的修訂版本。
+- **匯出**提供純文字 TXT、講者 TXT、DOCX、可搜尋 PDF、XLSX、SRT、WebVTT、JSON 及 `.qwenproj`。同時選取多個格式會以 ZIP 下載。可設定檔案名稱、文件標題、標題語言及適用的講者和時間選項。部分瀏覽器支援「另存新檔」。
+- **可攜式專案**會匯入為獨立新專案。預設不包含音訊、提示和詞彙表，但會保留原始文字及講者姓名。如未附音訊，可重新連結相符的錄音以恢復播放及字詞對齊。兩部電腦的修改不會自動同步。
 
-**停止處理**會取消本程式所屬的推論工作。如要結束整個應用程式，請在啟動器的命令視窗按 **Ctrl+C**，再關閉視窗。只關閉瀏覽器頁籤不會停止伺服器。本程式不會設定 Windows 開機自動啟動工作。
+### 私隱及儲存
 
-編輯、設定組合、本機專案及重新對齊的詳細用法，請參閱 [UI-GUIDE.txt](UI-GUIDE.txt)。
+程式只監聽 `127.0.0.1`，並停用公開分享及分析功能。瀏覽器只會將錄音交給本機程式。推論使用本機模型。安裝、登入、下載和修復需要網絡連線。
 
-#### 命令列
+`Transcripts/<專案識別碼>/` 儲存錄音副本、適用的播放 WAV、設定、原始辨識結果、修訂版本和本機輸出檔。播放音訊每小時約佔 115 MB。`runtime/` 包括快取、佇列、待復原的錄音、記錄、預設組合、詞彙表和登入資料。介面偏好及可選的復原草稿保留在現時瀏覽器設定檔內。這些本機檔案未經加密，請妥善保管。分享 JSON 或可攜式專案前，請核對敏感內容、原文及講者姓名。提示、詞彙表及可攜式專案的音訊須另行勾選才會加入。
 
-```powershell
-.\.venv\Scripts\python.exe transcribe.py "C:\path\voice-memo.m4a"
-.\.venv\Scripts\python.exe transcribe.py "C:\path\voice-memo.m4a" --language Cantonese --model qwen
-.\.venv\Scripts\python.exe transcribe.py "C:\path\interview.wav" --language English --speakers 2 --context "MTR, Admiralty"
-.\.venv\Scripts\python.exe transcribe.py "C:\path\lecture.mp4" --language auto --skip-diarization
-```
+### 命令列
 
-命令列同樣預設使用廣東話。`--model` 可選 `auto`、`qwen` 或 `cantonese-hk`（只限廣東話）。`Transcribe.cmd` 亦提供檔案選擇視窗。結果會存放在 `Transcripts/` 下各自獨立的專案目錄。
-
-### 編輯及私隱
-
-原始機器辨識結果會保留在每個專案的 `original/` 目錄。已儲存的更正會用於目前的匯出版本。修改文字或時間後，JSON 會以 `words: null` 及 `needs_realign` 表示字詞時間需要更新，直至按下**更新字詞時間**並成功完成對齊。失敗或取消不會刪除已儲存的更正；版本檢查可防止舊瀏覽器頁籤覆寫較新的修改。
-
-完成設定後，推論流程會以離線模式執行。介面只監聽 `127.0.0.1`，並停用公開分享及分析功能。檔案服務只允許存取專案及快取檔案，並封鎖模型、憑證及 Python 環境目錄。專案及明確儲存的設定組合只保留在本機，可能包含敏感文字，因此已設定為由 Git 忽略。
-
-### 測試及驗證
+在 Mac 可將下列 `.\.venv\Scripts\python.exe` 改為 `.venv/bin/python`。
 
 ```powershell
+.\.venv\Scripts\python.exe transcribe.py "memo.m4a" "interview.mov" --context "港交所、陳美玲" --export docx,pdf,xlsx --heading-language zh-Hant
+.\.venv\Scripts\python.exe transcribe.py "memo.m4a" --model qwen --skip-diarization
+.\.venv\Scripts\python.exe transcribe.py "panel.wav" --language English --speakers 2 --export srt,vtt
+.\.venv\Scripts\python.exe transcribe.py --resume PROJECT_ID
+.\.venv\Scripts\python.exe transcribe.py --export-project PROJECT_ID --export qwenproj --include-audio
+.\.venv\Scripts\python.exe check_setup.py --load-models --verify
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-自動化測試採用模擬物件及隔離的子程序，不會下載模型或實際執行 GPU 推論。測試涵蓋模型選擇、錄音語言及辨識提示傳遞、設定組合、匯出、編輯、工作復原、取消及 GPU 鎖定機制。
+`--model` 支援 `auto`、`cantonese-hk`、`qwen`、`qwen-0.6b` 及 `whisper-large-v3`。`--language auto` 自動偵測錄音語言。`--script original` 保留原始字形。若曾使用 `--output-dir`，請以相同路徑重新開啟該命令列專案。匯出結果會以獨立檔名存入 `Exports`。格式參數為 `txt,speakers,docx,pdf,xlsx,srt,vtt,json,qwenproj`。
 
-另一次瀏覽器整合測試使用長度為 67.542 秒的合成雙講者英語錄音，驗證講者標籤、跨段時間標記、編輯、匯出及重新對齊。本機測試錄音及驗證紀錄不會上載至此儲存庫。
+## Upstream projects · 上游專案
 
-兩個轉寫模型亦使用相同的廣東話 M4A 檔案進行測試，錄音取自 [FLEURS 香港廣東話樣本](https://huggingface.co/datasets/FluidInference/fleurs-full/tree/main/yue_hant_hk)。測試包括自動選擇及手動指定模型、英文詞彙提示、重新開啟專案、編輯及重新對齊。
+[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) · [pyannote.audio](https://github.com/pyannote/pyannote-audio) · [Gradio](https://github.com/gradio-app/gradio) · [MLX Audio](https://github.com/Blaizzy/mlx-audio) · [MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) · [OpenCC](https://github.com/BYVoid/OpenCC) · [PyCantonese](https://pycantonese.org/)
 
-介面亦已檢查兩種語言及主題、窄視窗、200% 版面縮放、鍵盤焦點、輸入法組字按鍵事件、減少動態效果、文字對比，以及兩個頁籤同時修改時的版本衝突處理。
+This is an independent integration. The repository excludes weights, recordings, transcripts, credentials and bundled Python or FFmpeg binaries. Upstream packages, fonts and models retain their own licenses and access terms. No application source license has been selected.
 
-### 功能範圍及上游專案
-
-V1 只支援編輯現有段落，不包含段落分割／合併、波形編輯、批次處理、摘要或翻譯。自動講者代號不代表已辨識出真人身分。
-
-- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)
-- [Koelony Cantonese-HK v2.1](https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK)
-- [Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)
-- [pyannote.audio](https://github.com/pyannote/pyannote-audio)
-- [Gradio](https://github.com/gradio-app/gradio)
-
-本程式是整合上述專案的獨立應用程式。上游套件及模型權重仍受各自的授權及存取條件規管，本儲存庫不會重新分發它們。目前尚未為本應用程式的原始碼選定授權條款。
+本程式獨立整合上述專案。儲存庫不包含模型權重、錄音、逐字稿、登入資料、Python 環境或 FFmpeg 執行檔。上游套件、字型和模型各有其授權及存取條件。本程式的原始碼尚未選定授權條款。
 
 [返回頂部 / Back to top](#top)

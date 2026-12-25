@@ -1,0 +1,230 @@
+<div id="app">
+<aside id="rail">
+  <div class="brand"><svg class="logo" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#215bd6"/><path d="M7 16v5m5-10v14m6-19v24m6-18v12m5-9v6" stroke="white" fill="none" stroke-width="2.6" stroke-linecap="round"/></svg>Qwen <b>Transcriber</b></div>
+  <nav aria-label="Workspace / 工作區">
+    <button data-go="new" data-ic="plus"><span data-z="新增轉寫">New transcription</span></button>
+    <button data-go="record" data-ic="mic"><span data-z="錄音">Record</span><i id="recDot" hidden></i></button>
+    <button data-go="queue" data-ic="queue"><span data-z="工作佇列">Queue</span><span id="qcount" class="badge">0</span></button>
+    <button data-go="projects" data-ic="folder"><span data-z="專案">Projects</span></button>
+    <hr>
+    <button data-go="models" data-ic="model"><span data-z="模型">Models</span></button>
+    <button data-go="glossary" data-ic="book"><span data-z="詞彙表">Glossary</span></button>
+    <button data-go="settings" data-ic="gear"><span data-z="設定">Settings</span></button>
+  </nav>
+  <div class="railBottom"><div data-ic="shield"><strong data-z="本機處理">On this device</strong></div><small data-z="錄音留在這部電腦上。">Recordings stay on this computer.</small><small id="build">2.0</small></div>
+</aside>
+<div id="body">
+<header>
+  <button class="icon" id="menu" data-ic="menu" aria-label="Menu / 選單" aria-controls="rail" aria-expanded="false"></button>
+  <button id="now" class="quiet" data-go="queue" hidden></button>
+  <span class="space"></span>
+  <label class="barfield" data-ic="language"><select id="locale" aria-label="Interface language / 介面語言"><option value="en">English</option><option value="zh-Hant">繁體中文</option></select></label>
+  <label class="barfield" data-ic="sun"><select id="theme" aria-label="Theme / 外觀"><option value="system" data-z="跟隨系統">System</option><option value="light" data-z="淺色">Light</option><option value="dark" data-z="深色">Dark</option></select></label>
+  <button id="quit" aria-label="Quit / 結束" data-ic="power" class="quiet"><span data-z="結束">Quit</span></button>
+</header>
+<div id="notices" role="status" aria-atomic="true"></div>
+<div id="error" role="alert" hidden><span></span><button class="icon" aria-label="Dismiss / 關閉" data-ic="close"></button></div>
+<main id="main">
+<section data-page="new">
+  <div class="pageTitle"><div><h1 data-z="新增轉寫">New transcription</h1><p data-z="從本機音訊或影片建立可編輯的逐字稿。">Create an editable transcript from audio or video.</p></div>
+    <button id="start" data-ic="play" class="primary" disabled><span data-z="開始轉寫">Start transcription</span></button></div>
+  <div class="card source">
+    <input id="files" type="file" multiple hidden>
+    <div id="drop" role="group">
+      <span class="dropIcon" data-ic="upload"></span>
+      <div class="space"><h2 data-z="把錄音或影片拖到這裏">Drop recordings here</h2>
+      <p data-z="可選多個檔案，支援 M4A、MP3、WAV、MOV 等格式。">One or more files · M4A, MP3, WAV, MOV and more.</p></div>
+      <button id="browse" class="outline" data-ic="folder"><span data-z="選擇檔案">Choose files</span></button>
+    </div>
+    <div id="selected" hidden>
+      <div class="line"><strong id="summary"></strong><button class="quiet" id="addFiles" data-ic="plus"><span data-z="加入檔案">Add files</span></button></div>
+      <small id="estimate"></small>
+      <div id="fileList" class="list"></div>
+      <audio id="listen" controls preload="metadata"></audio>
+      <div class="line wrap"><small id="batchHelp"></small><button class="quiet" id="applyAll" data-z="套用至所有檔案">Apply settings to all</button></div>
+    </div>
+    <div id="uploading" class="line" hidden><progress aria-label="Preparing audio / 正在準備音訊"></progress><span></span></div>
+  </div>
+  <div id="settingsMount"></div>
+  <div class="line subtle"><span data-ic="lock"><span data-z="所有轉寫均在本機完成。">All transcription runs locally.</span></span>
+    <button class="quiet" data-go="record" data-ic="mic"><span data-z="改用麥克風">Use microphone</span></button></div>
+</section>
+<section data-page="record" hidden>
+  <div class="pageTitle"><div><h1 data-z="錄音">Record</h1><p data-z="即時草稿只供參考，停止錄音後會重新轉寫完整錄音。">Follow a live draft. Stop to transcribe the complete recording.</p></div></div>
+  <div class="card recording">
+    <div class="line wrap">
+      <label class="space"><span data-z="麥克風">Microphone</span><select id="device"></select></label>
+      <button id="listDevices" data-ic="mic"><span data-z="檢查麥克風">Check microphone</span></button>
+    </div>
+    <div class="recLine"><strong id="timer">00:00:00</strong><meter id="meter" min="0" max="1" value="0" aria-label="Input level / 音量"></meter><span id="captureState" role="status"></span></div>
+    <div class="tools">
+      <button class="primary" id="recStart" data-ic="mic"><span data-z="開始錄音">Start recording</span></button>
+      <button id="recPause" hidden data-z="暫停">Pause</button>
+      <button id="recStop" class="stop" hidden data-z="停止並轉寫">Stop and transcribe</button>
+      <button id="recDiscard" hidden data-z="捨棄">Discard</button>
+    </div>
+    <small data-z="錄音時請保持分頁開啟和電腦清醒，並先徵得相關人士同意。">Keep this tab open and your computer awake. Get permission before recording.</small>
+    <div id="draftPanel" hidden><div class="line wrap"><h2 data-z="即時草稿">Live draft</h2><small id="delay"></small></div><div id="liveDraft" role="status" aria-atomic="false" class="textBlock"></div></div>
+  </div>
+  <div id="recover"></div>
+  <div id="recSettings"></div>
+</section>
+<section data-page="queue" hidden>
+  <div class="pageTitle"><div><h1 data-z="工作佇列">Queue</h1><p data-z="逐一處理錄音。暫停佇列會讓目前的工作完成。">One job at a time. Pausing lets the current job finish.</p></div>
+   <button id="pauseQueue"></button></div>
+  <div id="inProgress" class="card" hidden>
+    <div class="line"><h2 id="jobTitle"></h2><button id="stop" class="stop" data-z="停止工作">Stop job</button></div>
+    <p id="stage" role="status"></p><progress id="progress" aria-labelledby="stage"></progress>
+    <small id="jobTime"></small>
+    <details id="diagnostics"><summary data-z="診斷記錄">Diagnostics</summary><pre id="log"></pre></details>
+  </div>
+  <div id="waiting" class="list"></div>
+  <h2 class="group" data-z="最近的工作">Recent jobs</h2><div class="list" id="recent"></div>
+</section>
+<section data-page="projects" hidden>
+ <div class="pageTitle"><div><h1 data-z="專案">Projects</h1><p data-z="重開逐字稿，或比較同一錄音的多次轉寫結果。">Reopen transcripts or compare two runs of a recording.</p></div>
+   <input type="file" id="bundle" accept=".qwenproj" hidden>
+   <button id="import" data-ic="upload"><span data-z="匯入專案">Import project</span></button></div>
+ <div class="line wrap toolbar"><input type="search" class="space" id="filter" placeholder="Search projects" aria-label="Search projects / 搜尋專案">
+   <button id="compare" disabled data-z="比較所選兩項">Compare two</button>
+   <button id="refresh" data-ic="refresh"><span data-z="重新整理">Refresh</span></button></div>
+ <div class="list" id="library"></div>
+</section>
+<section data-page="models" hidden>
+ <div class="pageTitle"><div><h1 data-z="模型">Models</h1><p data-z="只有下載或修復模型時才需要網絡連線。">Only downloads and repairs need an internet connection.</p></div></div>
+ <div id="deviceInfo" class="card compact"></div>
+ <div class="tools" id="modelTask" role="status"></div><div id="catalog"></div>
+ <p data-z="預載的辨識模型可用於即時草稿。閒置五分鐘或開始完整轉寫時會自動卸載。">Preload a recognizer for live drafts. It unloads after five idle minutes or before a full transcription.</p>
+ <p data-z="講者分離需先在 Hugging Face 接受 Community-1 條款並在本機登入。">Speaker separation requires accepting the Community-1 conditions on Hugging Face and signing in locally.</p>
+</section>
+<section data-page="glossary" hidden>
+ <div class="pageTitle"><div><h1 data-z="詞彙表">Glossary</h1><p data-z="在本機儲存人名、術語及偏好寫法。">Save names, terminology and preferred spellings on this device.</p></div></div>
+ <div class="card">
+   <label><span data-z="每行輸入一個詞，或輸入「原文 => 偏好寫法」。">One term per line, or original =&gt; preferred spelling.</span>
+   <textarea rows="11" id="glossary" placeholder="荃灣&#10;Qwen&#10;九龍彎 => 九龍灣"></textarea></label>
+   <p data-z="檢閱時會顯示拼寫及粵拼相近的建議，不會自動改字。可將詞彙加入辨識提示。">Review spelling and Jyutping suggestions before applying them. You can also add these terms to recognition hints.</p>
+   <button id="saveGlossary" class="primary" data-z="儲存詞彙表">Save glossary</button>
+ </div>
+</section>
+<section data-page="settings" hidden>
+  <div class="pageTitle"><div><h1 data-z="設定">Settings</h1><p data-z="這些偏好設定只儲存在此瀏覽器。">Preferences are saved in this browser.</p></div></div>
+  <div class="card stack">
+    <div class="two"><label><span data-z="介面語言">Interface language</span><select id="prefLocale"></select></label>
+    <label><span data-z="外觀">Appearance</span><select id="prefTheme"></select></label></div>
+    <label><span data-z="播放跳轉秒數">Playback skip interval</span><select id="prefSkip"><option>3</option><option>5</option><option>10</option><option>15</option><option>30</option></select></label>
+    <label class="check"><input id="drafts" type="checkbox" checked><span data-z="在此瀏覽器保留未儲存的逐字稿，以便復原">Keep unsaved transcript drafts in this browser for recovery</span></label>
+    <button id="clearDrafts" data-z="清除已儲存的本機草稿">Clear recovery drafts</button>
+    <hr><h2 data-z="私隱與本機儲存">Privacy and local storage</h2>
+    <p data-z="關閉分頁不會關閉應用程式。請使用「結束」停止背景工作。專案會保留錄音副本及辨識提示。">Closing the tab leaves the app running. Use Quit to stop background jobs. Projects retain a local recording copy and the recognition hints used.</p>
+    <small id="spaceInfo"></small>
+  </div>
+</section>
+<section data-page="review" hidden>
+ <div class="pageTitle">
+   <div><button class="link" data-go="projects" data-ic="back"><span data-z="所有專案">All projects</span></button>
+   <h1 id="projectTitle" class="cut"></h1>
+   <div class="line wrap"><small id="projectInfo"></small>
+   <button id="info" class="link" data-z="專案詳情">Project details</button></div></div>
+   <div class="tools"><button id="save" class="outline" data-z="儲存修改">Save edits</button>
+     <button id="export" class="primary" data-ic="down"><span data-z="匯出">Export</span></button></div>
+ </div>
+ <div id="timingNote" class="note" role="status" hidden></div>
+ <div id="noMedia" class="card compact" hidden><span data-z="專案未包含音訊。">Audio is not attached.</span>
+   <input type="file" id="relink" hidden><button id="relinkButton" data-z="連結原錄音">Relink recording</button></div>
+ <div class="card player" id="player">
+   <audio id="audio" preload="metadata"></audio>
+   <div id="waveWrap"><canvas id="wave" tabindex="0" role="slider" aria-label="Seek / 選擇時間" aria-valuemin="0"></canvas></div>
+   <div class="line wrap">
+    <div class="tools">
+     <button class="icon" id="rewind" data-ic="rewind" aria-label="Skip back / 往後跳"></button>
+     <button class="primary icon" id="play" data-ic="play" aria-label="Play / 播放"></button>
+     <button class="icon" id="forward" data-ic="forward" aria-label="Skip ahead / 往前跳"></button>
+     <span id="clock"></span>
+    </div>
+    <div class="tools">
+     <label class="check"><input type="checkbox" id="loop"><span data-z="重複段落">Repeat</span></label>
+     <select id="speed" aria-label="Speed / 速度"><option>0.5×</option><option>0.75×</option><option selected>1×</option><option>1.25×</option><option>1.5×</option><option>2×</option></select>
+     <button class="icon" id="zoomOut" aria-label="Zoom out / 縮小" data-ic="minus"></button>
+     <button class="icon" id="zoomIn" aria-label="Zoom in / 放大" data-ic="plus"></button>
+    </div>
+   </div><div id="wordLine" hidden></div>
+ </div>
+ <div class="tools editTools">
+   <button id="undo" data-ic="undo"><span data-z="復原">Undo</span></button>
+   <button id="redo" data-ic="redo"><span data-z="重做">Redo</span></button>
+   <button id="find" data-ic="search"><span data-z="搜尋及取代">Find &amp; replace</span></button>
+   <button id="speakers" data-ic="people"><span data-z="講者">Speakers</span></button>
+   <button id="original" data-z="檢視原文">Original</button>
+   <button id="history" data-z="修訂記錄">History</button>
+   <button id="realign" data-z="更新字詞時間">Update word timestamps</button>
+ </div>
+ <div id="searchBox" class="card tools compact" hidden>
+  <input id="needle" type="search" aria-label="Find / 搜尋">
+  <input id="replacement" type="text" aria-label="Replace / 取代">
+  <small id="matches"></small><button id="nextMatch" data-z="下一項">Next match</button>
+  <button id="replaceOne" data-z="取代">Replace</button><button id="replaceAll" data-z="全部取代">Replace all</button>
+ </div>
+ <div class="reviewGrid">
+  <div id="timed" class="card tableCard">
+   <div class="line compact"><h2 data-z="逐字稿">Transcript</h2>
+    <div class="tools"><button class="icon" id="prev" data-ic="back" aria-label="Previous / 上一頁"></button>
+    <span id="pageNum"></span><button class="icon" id="next" data-ic="right" aria-label="Next / 下一頁"></button></div></div>
+   <div id="rows"></div>
+  </div>
+  <div id="rowEditor" class="card stack">
+   <div class="line"><h2 id="rowTitle"></h2><button class="quiet" id="preview" data-ic="play"><span data-z="試聽">Preview</span></button></div>
+   <div class="two"><label><span data-z="開始">Start</span><input id="begin" autocomplete="off"></label>
+     <label><span data-z="結束">End</span><input id="end" autocomplete="off"></label></div>
+   <div class="tools"><button id="setStart" data-z="以播放位置為開始">Start here</button><button id="setEnd" data-z="以播放位置為結束">End here</button></div>
+   <label><span data-z="講者">Speaker</span><select id="speaker"></select></label>
+   <label><span data-z="段落文字">Section text</span><textarea rows="4" id="words"></textarea></label>
+   <small id="rowProblem" role="alert"></small>
+   <div class="tools"><button id="split" data-z="從游標分割">Split at cursor</button><button id="merge" data-z="合併下一段">Merge next</button></div>
+   <label id="termChoice" hidden><span data-z="檢閱用詞表">Glossary for review</span>
+      <select id="reviewTerms"><option value="saved" data-z="專案儲存的詞彙表">Saved with project</option>
+      <option value="local" data-z="本機詞彙表">Local glossary</option></select></label>
+   <button id="suggest" data-ic="book"><span data-z="檢閱用詞建議">Review suggestions</span></button>
+   <div id="suggestions" aria-live="polite"></div>
+   <small data-z="選擇波形即可跳轉。拖曳兩端或輸入時間以調整段落。分割時請先放置文字游標。">Seek on the waveform. Drag either boundary or enter a time. Place the text cursor before splitting.</small>
+  </div>
+ </div>
+ <div id="plainEditor" class="card" hidden><label><span data-z="逐字稿（沒有時間資料）">Transcript without timings</span><textarea id="plain" rows="18"></textarea></label></div>
+ <p class="subtle" data-z="快速鍵：Ctrl / ⌘ + S 儲存，Alt + 空白鍵播放或暫停，Alt + 左右鍵跳轉。">Shortcuts · Ctrl / ⌘ + S to save, Alt + Space to play or pause, Alt + arrows to skip.</p>
+</section>
+</main></div>
+<div class="gridSetup" id="recognition">
+ <div class="stack card"><h2 data-ic="tune"><span data-z="辨識設定">Recognition settings</span></h2>
+   <div class="two">
+    <label><span data-z="錄音語言">Spoken language</span><select id="language"></select></label>
+    <label><span data-z="辨識模型">Model</span><select id="model"></select></label>
+   </div>
+   <small id="modelInfo"></small>
+   <div id="setupIssue" class="note" hidden></div>
+   <div class="two lower">
+    <label class="check"><input type="checkbox" role="switch" id="separate" checked><span data-z="區分講者">Separate speakers</span></label>
+    <label><span data-z="講者人數">Speaker count</span><input type="number" id="count" min="1" step="1"></label>
+   </div>
+   <details id="advanced"><summary data-z="進階選項">Advanced options</summary>
+     <label><span data-z="廣東話文字">Cantonese text</span><select id="script"><option value="hk" data-z="香港繁體（保留原來用詞）">HK Traditional · preserve wording</option><option value="original" data-z="保留原始辨識結果">Original recognition</option></select></label>
+     <small data-z="只轉換廣東話的字體形式。用詞建議需經你確認。">Only Cantonese script is converted. Wording suggestions require your approval.</small></details>
+ </div>
+ <div class="stack card"><h2 data-ic="hint"><span data-z="辨識提示">Recognition hints</span></h2>
+  <label><span class="sr" data-z="人名、縮寫、詞彙和背景">Names, acronyms, vocabulary and background</span>
+  <textarea id="hints" rows="4"></textarea></label>
+  <small data-z="提示有助辨識錄音中的詞語，不能要求摘要、翻譯或改寫紀錄。">Hints help recognize spoken words. They do not request summaries, translation, or rewritten minutes.</small>
+  <div class="line"><button class="link" id="addGlossary" data-z="加入詞彙表用詞">Insert glossary terms</button><small id="hintSize"></small></div>
+  <hr>
+  <label><span data-z="預設組合">Preset</span><select id="preset"></select></label>
+  <div class="tools">
+   <button id="savePreset" data-ic="plus"><span data-z="儲存預設">Save preset</span></button>
+   <button id="renamePreset" class="quiet" data-z="重新命名">Rename</button>
+   <button id="deletePreset" class="quiet danger" data-z="刪除">Delete</button>
+  </div>
+ </div>
+</div>
+<dialog id="modal" aria-labelledby="modalHeading"><div class="line"><h2 id="modalHeading"></h2>
+ <button class="icon" id="modalClose" aria-label="Close / 關閉" data-ic="close"></button></div>
+ <div id="modalBody" class="stack"></div><p id="modalError" role="alert"></p>
+ <div class="tools" id="actions"></div>
+</dialog>
+</div>

@@ -4,6 +4,9 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import gc
+import hashlib
+import engines
+from asr_models import APPLE, WHISPER, CATALOG, MEDIA, canonical_language
 import json
 import os
 import re
@@ -16,8 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from asr_models import (ALIGNER_REPO, ASR_NAMES, ASR_REPOS, AUTO, DEFAULT_LANGUAGE,
-                        HK, MODEL_CHOICES, QWEN, SPEAKER_REPO, MissingCantoneseModel,
-                        model_folder, require_recognizer, resolve_model)
+                        HK, MODEL_CHOICES, QWEN, SPEAKER_REPO, model_folder, require_recognizer, resolve_model)
 
 ROOT = Path(__file__).resolve().parent
 from local_runtime import configure
@@ -100,6 +102,8 @@ def gpu_session(emit=None):
 
 def free_gpu():
     gc.collect()
+    if APPLE and 'mlx.core' in sys.modules:
+        sys.modules['mlx.core'].clear_cache()
     torch = sys.modules.get('torch')
     if torch is not None and torch.cuda.is_available():
         try:
@@ -288,17 +292,17 @@ def diarize(samples, speakers):
     from pyannote.audio.pipelines.utils.hook import ProgressHook
     model_path = ROOT / 'models' / model_folder(SPEAKER_REPO)
     if not (model_path / 'config.yaml').exists():
-        raise RuntimeError('Pyannote model is missing. Run HuggingFace-Login.cmd, then Download-Models.cmd.')
+        raise RuntimeError('Community-1 is missing. Sign in with HuggingFace-Login and install it from Models.')
     device = 'cuda' if available_cuda_bytes(torch) >= 2 * GIB else 'cpu'
     log(f'Finding speakers on your {"GPU" if device == "cuda" else "CPU"}...')
     pipeline = Pipeline.from_pretrained(model_path)
     kwargs = {'num_speakers': speakers} if speakers else {}
-    def apply_pipeline():
+    def apply_pipeline(pipeline):
         pipeline.to(torch.device(device))
         with ProgressHook() as hook:
             return pipeline({'waveform': torch.from_numpy(samples).unsqueeze(0), 'sample_rate': 16000}, hook=hook, **kwargs)
     try:
-        output = apply_pipeline()
+        output = apply_pipeline(pipeline)
     except RuntimeError as error:
         if device != 'cuda' or not is_cuda_oom(error):
             raise
@@ -311,7 +315,7 @@ def diarize(samples, speakers):
         free_gpu()
         device = 'cpu'
         pipeline = Pipeline.from_pretrained(model_path)
-        output = apply_pipeline()
+        output = apply_pipeline(pipeline)
     annotation = output.exclusive_speaker_diarization
     turns = [{'start': float(turn.start), 'end': float(turn.end), 'speaker': str(speaker)}
              for turn, speaker in annotation]
@@ -405,11 +409,22 @@ def load_speech_model(kind, emit=None, *, force_cpu=False, reserve_bytes=None, p
 
 
 def load_forced_aligner(emit=None, *, force_cpu=False, reserve_bytes=None, prefer_bfloat16=False):
+    if APPLE:
+        return engines.MlxAligner()
     return load_speech_model('aligner', emit, force_cpu=force_cpu, reserve_bytes=reserve_bytes,
                             prefer_bfloat16=prefer_bfloat16)
 
 
 def load_asr(emit=None, *, force_cpu=False, asr_key=QWEN):
+    if APPLE or asr_key == WHISPER:
+        path = require_recognizer(ROOT, asr_key)
+        try:
+            return engines.alternate(asr_key, path, force_cpu)
+        except RuntimeError as err:
+            if force_cpu or not is_cuda_oom(err):
+                raise
+        free_gpu()
+        return engines.alternate(asr_key, path, True)
     model = load_speech_model('asr', emit, force_cpu=force_cpu, asr_key=asr_key)
     try:
         # Allocate the aligner only after ASR, keeping generation headroom free.
@@ -423,10 +438,11 @@ def load_asr(emit=None, *, force_cpu=False, asr_key=QWEN):
         model.forced_aligner = load_forced_aligner(emit, force_cpu=force_cpu, reserve_bytes=int(1.5 * GIB),
                                                    prefer_bfloat16=compact_cpu)
         return model
-    except BaseException:
-        del model
-        free_gpu()
-        raise
+    except (ImportError, ValueError, OSError, RuntimeError) as err:
+        log(f'Loading the aligner separately: {err}')
+        model.forced_aligner = None
+        model.alignment_deferred = True
+        return model
 
 
 def aligned_items(result, offset, duration, language, speaker=None, segment_id=None):
@@ -463,113 +479,174 @@ def quiet_background(chunk):
 
 
 def recognize(samples, language, folder, context='', emit=None, *, model=None, splitter=None,
-              model_choice=AUTO):
-    """Recognize each chunk with the exact same context, then explicitly align it.
+              model_choice=AUTO, job=None):
+    """Recognize in order. A durable per-part record precedes each alignment attempt.
 
-    Optional model/splitter injection is used for contract tests, not by the UI.
-    The raw recognized text is checkpointed before language/alignment validation.
+    Standalone callers get strict alignment. Project runs also preserve and expose
+    partially aligned transcripts and can resume a matching interrupted pass.
     """
     import numpy as np
-    language = normalize_language(language)
+    from cantonese import traditional
+    language = canonical_language(language)
     asr_key = resolve_model(language, model_choice)
+    engines.check_context(asr_key, context)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     owns_model = model is None
-    if model is None:
-        emit_progress(emit, 'loading_models', message=f'Loading {ASR_NAMES[asr_key]}', asr_model=ASR_REPOS[asr_key])
-        model = load_asr(emit, asr_key=asr_key)
     if splitter is None:
-        from qwen_asr.inference.utils import split_audio_into_chunks
-        splitter = split_audio_into_chunks
-    chunks = splitter(samples, 16000, max_chunk_sec=30.0, search_expand_sec=2.0)
-    words, texts, languages, recognized_chunks, pending_alignment = [], [], [], [], []
-    completed_parts = 0
-    aligner = None
-    duration = len(samples) / 16000
-    def checkpoint(recognized_parts, phase):
+        if APPLE or asr_key == WHISPER:
+            splitter = engines.split
+        else:
+            from qwen_asr.inference.utils import split_audio_into_chunks
+            splitter = split_audio_into_chunks
+    chunks = splitter(samples, 16000, max_chunk_sec=25.0 if asr_key == WHISPER else 30.0,
+                      search_expand_sec=2.0)
+    duration, aligner = len(samples) / 16000, None
+    signature = job.get('signature') if job else None
+    manifest = folder / 'progress.json'
+    parts = {}
+    if signature and manifest.is_file():
+        try:
+            previous = json.loads(manifest.read_text('utf-8'))
+            if previous.get('signature') == signature and previous.get('total_parts') == len(chunks):
+                parts = {p['part']: p for p in previous['parts']}
+        except (ValueError, KeyError, TypeError):
+            log('Incomplete checkpoint. Restarting recognition safely.')
+    completed = set()
+    warnings = []
+
+    def checkpoint(phase):
+        rows = [parts[key] for key in sorted(parts)]
+        found = [p for p in rows if not p.get('silent')]
+        texts = [p['raw'] for p in found]
         raw_text = '\n'.join(texts)
-        (folder / 'recognized.txt').write_text(raw_text + '\n', encoding='utf-8-sig')
-        atomic_json(folder / 'progress.json', {'completed_parts': completed_parts,
-                    'recognized_parts': recognized_parts, 'total_parts': len(chunks), 'phase': phase,
-                    'text': raw_text, 'languages': languages, 'words': words, 'recognized_chunks': recognized_chunks})
+        from project_store import _atomic_text
+        _atomic_text(folder / 'recognized.txt', raw_text + '\n')
+        atomic_json(manifest, dict(signature=signature, completed_parts=len(completed), phase=phase,
+                    recognized_parts=len(rows), total_parts=len(chunks), parts=rows, text=raw_text,
+                    languages=[p['language'] for p in found],
+                    recognized_chunks=[{key: p[key] for key in ('part','offset_seconds','text','language')}
+                                       for p in found], warnings=warnings))
+
+    def try_align(owner, part, chunk):
+        nonlocal aligner
+        offset, detected = part['offset_seconds'], part['language']
+        index = part['part']
+        emit_progress(emit, 'aligning', current=index, total=len(chunks), language=detected)
+        try:
+            if owner is None and aligner is None:
+                aligner = (load_forced_aligner(emit, force_cpu=True, prefer_bfloat16=True)
+                           if cpu_deferred else load_forced_aligner(emit))
+            def do_align():
+                engine = owner.forced_aligner if owner is not None else aligner
+                return engine.align(audio=(chunk,16000), language=detected, text=part['text'])[0]
+            try:
+                aligned = do_align()
+            except RuntimeError as err:
+                if not owns_model or not is_cuda_oom(err):
+                    raise
+                if owner is not None:
+                    owner.forced_aligner = None
+                else:
+                    aligner = None
+                retry = True
+            else:
+                retry = False
+            if retry:
+                free_gpu()
+                replacement = load_forced_aligner(emit, force_cpu=True)
+                if owner is not None:
+                    owner.forced_aligner = replacement
+                else:
+                    aligner = replacement
+                aligned = do_align()
+            items = aligned_items(aligned, offset, min(duration, offset+len(chunk)/16000), detected)
+            if not items or not any(w['end'] > w['start'] for w in items):
+                raise ValueError('The aligner returned no usable word timings.')
+            part['words'] = items
+        except (RuntimeError, ValueError, OSError, ImportError) as err:
+            if job is None:
+                raise
+            log(f'Part {index} retained without alignment: {err}')
+            warnings.append({'part':index, 'reason':'alignment_failed'})
+            part['approximate'] = True
+        completed.add(index)
+        checkpoint('aligning')
+
+    pending, cpu_deferred = [], False
     try:
         for index, (chunk, offset) in enumerate(chunks, 1):
             emit_progress(emit, 'transcribing', current=index, total=len(chunks), offset_seconds=offset)
-            if (len(chunk) == 0 or float(np.max(np.abs(chunk))) < 1e-5
-                    or (asr_key == HK and quiet_background(chunk))):
-                log(f'Skipped part {index} (silence or steady background noise).')
-                if not pending_alignment:
-                    completed_parts = index
-                checkpoint(index, 'transcribing')
+            part = parts.get(index)
+            if part and (part['offset_seconds'] != offset or part['samples'] != len(chunk)):
+                raise RuntimeError('The audio chunk layout changed. Start a new project.')
+            if part and (part.get('silent') or part.get('words') or not part.get('text','').strip()):
+                completed.add(index)
                 continue
-            try:
-                result = model.transcribe(audio=(chunk, 16000), language=language, context=context,
-                                          return_time_stamps=False)[0]
-            except RuntimeError as error:
-                if not owns_model or not is_cuda_oom(error):
-                    raise
-                log('GPU memory changed during recognition; retrying this part on CPU.')
-                retry_on_cpu = True
-            else:
-                retry_on_cpu = False
-            if retry_on_cpu:
-                model = None
-                free_gpu()
-                model = load_asr(emit, force_cpu=True, asr_key=asr_key)
-                result = model.transcribe(audio=(chunk, 16000), language=language, context=context,
-                                          return_time_stamps=False)[0]
-            texts.append(result.text)
-            detected = language or str(result.language).strip()
-            languages.append(detected)
-            recognized_chunks.append({'part': index, 'offset_seconds': offset,
-                                       'text': result.text, 'language': detected})
-            checkpoint(index, 'transcribing')
-            if result.text.strip():
-                if detected not in ALIGNMENT_LANGUAGES:
-                    raise UnsupportedAlignmentError(
-                        f'Recognized {detected or "an unknown language"}, which is not supported by the forced aligner. '
-                        'Recognized text was preserved in recognized.txt. Choose a supported spoken language and run again.')
-                if owns_model and getattr(model, 'alignment_deferred', False):
-                    pending_alignment.append((index, chunk, offset, result.text, detected))
+            if not part:
+                part = dict(part=index, offset_seconds=offset, samples=len(chunk))
+                if (len(chunk) == 0 or float(np.max(np.abs(chunk))) < 1e-5
+                        or (asr_key == HK and quiet_background(chunk))):
+                    part['silent'] = True
+                    parts[index] = part
+                    completed.add(index)
+                    checkpoint('transcribing')
                     continue
-                emit_progress(emit, 'aligning', current=index, total=len(chunks), language=detected)
+                if model is None:
+                    emit_progress(emit, 'loading_models', message=f'Loading {ASR_NAMES[asr_key]}',
+                                  asr_model=ASR_REPOS[asr_key])
+                    model = load_asr(emit, asr_key=asr_key)
                 try:
-                    aligned = model.forced_aligner.align(audio=(chunk, 16000), text=result.text, language=detected)[0]
+                    result = engines.infer(model, chunk, language, context)
                 except RuntimeError as error:
                     if not owns_model or not is_cuda_oom(error):
                         raise
-                    log('GPU memory changed during alignment; retrying this part on CPU.')
-                    retry_alignment = True
+                    retry = True
                 else:
-                    retry_alignment = False
-                if retry_alignment:
-                    model.forced_aligner = None
+                    retry = False
+                if retry:
+                    model = None
                     free_gpu()
-                    model.forced_aligner = load_forced_aligner(emit, force_cpu=True)
-                    aligned = model.forced_aligner.align(audio=(chunk, 16000), text=result.text, language=detected)[0]
-                words.extend(aligned_items(aligned, offset, duration, detected))
-            # Deferred earlier parts remain incomplete even if this part was blank.
-            if not pending_alignment:
-                completed_parts = index
-            checkpoint(index, 'transcribing' if pending_alignment else 'aligning')
-        if pending_alignment:
+                    model = load_asr(emit, force_cpu=True, asr_key=asr_key)
+                    result = engines.infer(model, chunk, language, context)
+                detected = language or engines.language_of(result.language)
+                corrected = (traditional(result.text, detected)
+                             if job is not None and job.get('script', 'hk') == 'hk' else result.text)
+                part.update(raw=result.text, text=corrected, language=detected)
+                parts[index] = part
+                checkpoint('transcribing')
+            if not part['text'].strip():
+                completed.add(index)
+                continue
+            detected = part['language']
+            if detected not in ALIGNMENT_LANGUAGES:
+                if job is None:
+                    raise UnsupportedAlignmentError(
+                        f'Recognized {detected}, unsupported by the aligner. See recognized.txt.')
+                part['approximate'] = True
+                warnings.append({'part':index, 'reason':'unsupported_alignment', 'language':detected})
+                completed.add(index)
+                continue
+            part.pop('approximate', None)
+            if model is None or getattr(model, 'alignment_deferred', False):
+                pending.append((part, chunk))
+                cpu_deferred |= model is not None and not APPLE and asr_key != WHISPER
+                continue
+            try_align(model, part, chunk)
+        if pending:
             model = None
             free_gpu()
-            log('Recognition complete. Released ASR before loading the CPU forced aligner.')
-            aligner = load_forced_aligner(emit, force_cpu=True, prefer_bfloat16=True)
-            for index, chunk, offset, text, detected in pending_alignment:
-                emit_progress(emit, 'aligning', current=index, total=len(chunks), language=detected)
-                aligned = aligner.align(audio=(chunk, 16000), text=text, language=detected)[0]
-                words.extend(aligned_items(aligned, offset, duration, detected))
-                completed_parts = index
-                checkpoint(len(chunks), 'aligning')
-        completed_parts = len(chunks)
-        checkpoint(len(chunks), 'completed')
-        return '\n'.join(texts), languages, words
+            for part, chunk in pending:
+                try_align(None, part, chunk)
+        checkpoint('completed')
+        found = [parts[k] for k in sorted(parts) if not parts[k].get('silent')]
+        if job is not None:
+            job.update(parts=found, warnings=warnings)
+        return ('\n'.join(p['text'] for p in found), [p['language'] for p in found],
+                [w for p in found for w in p.get('words', [])])
     finally:
         if owns_model:
-            model = None
-            aligner = None
+            model = aligner = None
             free_gpu()
 
 
@@ -607,8 +684,9 @@ def make_segments(words):
 def decode_recording(source, destination):
     ffmpeg = shutil.which('ffmpeg')
     if not ffmpeg:
-        raise RuntimeError('FFmpeg is unavailable. Run Check-Setup.cmd.')
-    completed = subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', str(source),
+        raise RuntimeError('FFmpeg is unavailable. Run Check-Setup and check PATH.')
+    completed = subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+                 '-protocol_whitelist', 'file,pipe', '-i', str(Path(source).resolve()),
                  '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(destination)],
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -622,61 +700,194 @@ def runner_identity(kind):
     return {'pid': os.getpid(), 'started': psutil.Process().create_time(), 'kind': kind}
 
 
+def _retain_punctuation(groups, raw):
+    """Use source spans for all displayed text, even when the aligner changes case."""
+    if not groups:
+        return False
+    if len(groups) == 1:
+        groups[0]['text'] = raw
+        return True
+    # Match character indices, never offsets into a casefolded string (e.g. ß).
+    chars = [(char.casefold(), i) for i, char in enumerate(raw) if char.isalnum()]
+    offset = 0
+    boundaries = [0]
+    for n, group in enumerate(groups):
+        first = None
+        for char in group['text']:
+            if not char.isalnum():
+                continue
+            while offset < len(chars) and chars[offset][0] != char.casefold():
+                offset += 1
+            if offset == len(chars):
+                return False
+            if first is None:
+                first = chars[offset][1]
+            offset += 1
+        if first is None:
+            return False
+        if n:
+            boundaries.append(first)
+    boundaries.append(len(raw))
+    for group, start, end in zip(groups, boundaries, boundaries[1:]):
+        group['text'] = raw[start:end].strip()
+    return True
+
+
+def build_sections(parts, words, duration, turns):
+    if not parts:
+        return make_segments(words)
+    sections = []
+    for part in parts:
+        members = part.get('words', [])
+        groups = make_segments(members)
+        # A failed mapping must never replace recognized text with incomplete
+        # aligner tokens. Keep the part editable and explicitly approximate.
+        if not _retain_punctuation(groups, part['text']):
+            for word in members:
+                word.pop('segment_id', None)
+            start = round(part['offset_seconds'], 3)
+            end = min(duration, round(part['offset_seconds'] + part['samples'] / 16000, 3))
+            if part['text'].strip() and end > start:
+                groups = [dict(start=start, end=end, language=part['language'], text=part['text'],
+                               timing='approximate', speaker='Unlabeled')]
+                if turns:
+                    label_words(groups, turns)
+            else:
+                groups = []
+        replacements = {}
+        for group in groups:
+            if sections and group['start'] < sections[-1]['end']:
+                group['start'] = sections[-1]['end']
+            if group['end'] <= group['start'] and sections:
+                if group.get('id'):
+                    replacements[group['id']] = sections[-1]
+                sections[-1]['text'] = join_units([sections[-1]['text'], group['text']])
+                continue
+            sid = f's{len(sections)+1:06d}'
+            if group.get('id'):
+                replacements[group['id']] = group
+            group['id'] = sid
+            sections.append(group)
+        for word in members:
+            section = replacements.get(word.get('segment_id'))
+            if section:
+                # The aligner may put overlapping words on opposite sides of a
+                # speaker change. Bound both ends to the actual review interval.
+                lo, hi = section['start'], section['end']
+                word.update(segment_id=section['id'], speaker=section['speaker'],
+                            start=min(hi, max(lo, word['start'])), end=min(hi, max(lo, word['end'])))
+            else:
+                word.pop('segment_id', None)
+    return sections
+
+
+def _fingerprint(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _checkpoint(path):
+    """Corrupt or incomplete checkpoints are disposable. Project revisions are not."""
+    try:
+        value = json.loads(path.read_text('utf-8'))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _prepare(source, review, folder, emit):
+    state = folder / 'decoded.json'
+    fingerprint = _fingerprint(source)
+    if state.is_file() and review.is_file():
+        doc = _checkpoint(state)
+        if doc.get('source') == fingerprint and _fingerprint(review) == doc.get('audio'):
+            return doc['audio']
+    emit_progress(emit, 'decoding', message='Preparing review audio')
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        path = Path(tmp) / 'review.wav'
+        decode_recording(source, path)
+        path.replace(review)
+    digest = _fingerprint(review)
+    atomic_json(state, dict(source=fingerprint, audio=digest))
+    return digest
+
+
 def run_project(store, project_id, emit=None, *, job_id=None):
-    """The common UI/CLI transcription operation; no browser objects enter here."""
+    """Common CLI and UI pipeline, with identity-bound preparation and model checkpoints."""
     import soundfile as sf
     project = store.load(project_id)
+    if project.get('result') is not None:
+        raise ValueError('This project already has a transcript. Create a new project to compare models.')
+    if project.get('status') in ('running','queued','realigning') and (
+            not job_id or project.get('active_job_id') != job_id):
+        raise RuntimeError('Another worker owns this project.')
     options = project['options']
-    language = normalize_language(options.get('language'))
+    language = canonical_language(options.get('language'))
     asr_key = resolve_model(language, options.get('model', AUTO))
     context = options.get('context', '')
-    if not isinstance(context, str):
-        raise ValueError('Recognition hints must be text.')
+    engines.check_context(asr_key, context)
     speakers = options.get('speakers') if options.get('separate_speakers', True) else None
     if speakers is not None and (isinstance(speakers, bool) or int(speakers) != speakers or speakers < 1):
         raise ValueError('The number of speakers must be a positive whole number.')
     started = time.monotonic()
     folder = store.project_dir(project_id)
-    store.update_status(project_id, 'running', runner=runner_identity('transcribe'), active_job_id=job_id)
+    store.claim(project_id, 'running', job_id, runner_identity('transcribe'), project['revision'])
     try:
         log(f'Transcription model: {ASR_NAMES[asr_key]} ({ASR_REPOS[asr_key]})')
         emit_progress(emit, 'preparing', message='Preparing recording', asr_model=ASR_REPOS[asr_key])
-        source = Path(project['source_path'])
         review = folder / 'review.wav'
-        emit_progress(emit, 'decoding', message='Preparing review audio')
-        decode_recording(source, review)
+        digest = _prepare(Path(project['source_path']), review, folder, emit)
         samples, sample_rate = sf.read(review, dtype='float32')
         if not len(samples) or sample_rate != 16000:
             raise RuntimeError('The recording contains no usable audio.')
-        store.set_audio(project_id, review, len(samples) / sample_rate)
+        duration = len(samples) / sample_rate
+        store.set_audio(project_id, review, duration)
+        info = engines.provenance(asr_key)
+        signature = hashlib.sha256(json.dumps([2, options, digest, info, CATALOG[ALIGNER_REPO]['revision']],
+                                              sort_keys=True).encode()).hexdigest()
+        job = dict(signature=signature, script=options.get('script', 'hk'))
         with gpu_session(emit):
-            import torch
-            if not torch.cuda.is_available():
-                raise RuntimeError('Your NVIDIA GPU is unavailable. Run Check-Setup.cmd.')
+            if not APPLE:
+                import torch
+                if not torch.cuda.is_available():
+                    raise RuntimeError('Your NVIDIA GPU is unavailable. Run Check-Setup.cmd.')
             turns = []
             if options.get('separate_speakers', True):
                 emit_progress(emit, 'diarization', message='Finding speakers')
-                turns = diarize_isolated(review, speakers, folder)
+                key = [digest, speakers, CATALOG[SPEAKER_REPO]['revision']]
+                status = folder / 'diarized.json'
+                existing = _checkpoint(status)
+                if existing.get('key') == key and isinstance(existing.get('turns'), list):
+                    turns = existing['turns']
+                else:
+                    turns = diarize_isolated(review, speakers, folder)
+                    atomic_json(status, {'key':key, 'turns':turns})
             atomic_json(folder / 'speaker_turns.json', turns)
             text, languages, words = recognize(samples, language, folder, context=context, emit=emit,
-                                                model_choice=asr_key)
+                                                model_choice=asr_key, job=job)
         words.sort(key=lambda word: (word['start'], word['end']))
         if options.get('separate_speakers', True):
             label_words(words, turns)
         else:
             for word in words:
                 word['speaker'] = 'Unlabeled'
-        segments = make_segments(words)
+        parts = job.get('parts', [])
+        segments = build_sections(parts, words, round(duration,3), turns)
         words = [word for word in words if word.get('segment_id')]
-        result = {'source': str(source), 'duration_seconds': round(len(samples) / sample_rate, 3),
+        raw = '\n'.join(p['raw'] for p in parts) if parts else text
+        result = {'source': str(project['source_path']), 'duration_seconds': round(duration, 3),
                   'languages': sorted(set(languages)), 'text': text, 'words': words, 'segments': segments,
+                  'raw_text':raw, 'normalized_text':text, 'warnings':job.get('warnings', []), 'provenance':info,
                   'speaker_turns': turns, 'options': options,
-                  'models': [ASR_REPOS[asr_key], ALIGNER_REPO] +
+                  'models': [ASR_REPOS[asr_key]] + ([ALIGNER_REPO] if words else []) +
                             ([SPEAKER_REPO] if options.get('separate_speakers', True) else []),
                   'elapsed_seconds': round(time.monotonic() - started, 2)}
         emit_progress(emit, 'saving', message='Saving transcript')
-        finished = store.finish_transcription(project_id, result, expected_revision=project.get('revision', 0))
-        (folder / 'progress.json').unlink(missing_ok=True)
+        finished = store.finish_transcription(project_id, result, expected_revision=project['revision'], job_id=job_id)
+        try:
+            (folder / 'progress.json').unlink(missing_ok=True)
+        except OSError:
+            log('Could not clear obsolete progress. The saved project is complete.')
         return finished
     except BaseException as error:
         store.update_job_status(project_id, 'cancelled' if isinstance(error, KeyboardInterrupt) else 'failed',
@@ -699,18 +910,32 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
         if segment['end'] - segment['start'] > 180:
             raise ValueError('Shorten each section to 180 seconds or less before updating timestamps.')
         normalize_language(segment.get('language') or project['options'].get('language'))
-    store.update_status(project_id, 'realigning', runner=runner_identity('realign'), active_job_id=job_id)
-    alignments = {}
+    store.claim(project_id, 'realigning', job_id, runner_identity('realign'), expected_revision)
+    partial = store.project_dir(project_id) / 'realign-progress.json'
     try:
+        # A partial pass is never displayed as saved word data. Reuse requires
+        # identical input audio, aligner build, intervals, text and revision.
+        signature = hashlib.sha256(json.dumps([
+            project_id, expected_revision, _fingerprint(Path(project['review_path'])),
+            ALIGNER_REPO, CATALOG[ALIGNER_REPO]['revision'], sections
+        ], sort_keys=True).encode()).hexdigest()
+        previous = _checkpoint(partial)
+        alignments = previous.get('alignments', {}) if previous.get('signature') == signature else {}
+        if not isinstance(alignments, dict) or not set(alignments) <= dirty:
+            alignments = {}
         with gpu_session(emit):
             import torch
-            if not torch.cuda.is_available():
+            if not APPLE and not torch.cuda.is_available():
                 raise RuntimeError('Your NVIDIA GPU is unavailable. Run Check-Setup.cmd.')
-            emit_progress(emit, 'loading_models', message='Loading the forced aligner')
-            model = load_forced_aligner(emit)
+            model = None
             try:
                 with sf.SoundFile(project['review_path']) as audio:
                     for index, segment in enumerate(sections, 1):
+                        if segment['id'] in alignments:
+                            continue
+                        if model is None and segment['text'].strip():
+                            emit_progress(emit, 'loading_models', message='Loading the forced aligner')
+                            model = load_forced_aligner(emit)
                         emit_progress(emit, 'aligning', current=index, total=len(sections), segment_id=segment['id'])
                         if not segment['text'].strip():
                             alignments[segment['id']] = []
@@ -730,7 +955,7 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
                         else:
                             retry_on_cpu = False
                         if retry_on_cpu:
-                            del model
+                            model = None
                             free_gpu()
                             model = load_forced_aligner(emit, force_cpu=True)
                             aligned = model.align(audio=(samples, audio.samplerate), text=segment['text'], language=language)[0]
@@ -738,11 +963,17 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
                                                                    segment['speaker'], segment['id'])
                         if not alignments[segment['id']]:
                             raise RuntimeError('The edited section could not be aligned. Check its words and time range.')
+                        atomic_json(partial, dict(signature=signature, alignments=alignments))
             finally:
                 del model
                 free_gpu()
         emit_progress(emit, 'saving', message='Saving updated word timestamps')
-        return store.commit_alignment(project_id, expected_revision, alignments)
+        finished = store.commit_alignment(project_id, expected_revision, alignments, job_id=job_id)
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            log('Could not clear obsolete alignment progress. It will be ignored.')
+        return finished
     except BaseException as error:
         store.update_job_status(project_id, 'cancelled' if isinstance(error, KeyboardInterrupt) else 'failed',
                                 job_id, expected_revision, error=str(error))
@@ -751,48 +982,89 @@ def realign_project(store, project_id, expected_revision, emit=None, *, job_id=N
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('recording', nargs='?', help='Local audio or video file; opens a file picker when omitted')
-    parser.add_argument('--language', default=DEFAULT_LANGUAGE, help='Spoken language (default Cantonese). Use auto to detect.')
-    parser.add_argument('--model', choices=MODEL_CHOICES, default=AUTO,
-                        help='Automatic uses Cantonese-HK for Cantonese and multilingual Qwen otherwise.')
+    parser.add_argument('recording', nargs='*', help='One or more local files. Opens a picker if omitted.')
+    parser.add_argument('--language', default=DEFAULT_LANGUAGE, help='Spoken language (default Cantonese), or auto')
+    parser.add_argument('--model', choices=MODEL_CHOICES, default=AUTO)
     parser.add_argument('--context', default='', help='Names, vocabulary and background to guide recognition')
-    parser.add_argument('--speakers', type=int, default=None, help='Known speaker count; default auto-detect')
-    parser.add_argument('--output-dir', default=None, help='Parent folder for the new transcript folder')
-    parser.add_argument('--skip-diarization', action='store_true', help='Transcribe and align without speaker labeling')
+    parser.add_argument('--script', choices=('hk','original'), default='hk')
+    parser.add_argument('--speakers', type=int, default=None)
+    parser.add_argument('--output-dir', help='Parent folder for projects and explicitly requested exports')
+    parser.add_argument('--skip-diarization', action='store_true')
+    parser.add_argument('--resume', metavar='PROJECT_ID', help='Resume a project using its original options')
+    parser.add_argument('--export', default='', help='Comma-separated export formats, e.g. docx,pdf,xlsx')
+    parser.add_argument('--export-project', metavar='PROJECT_ID', help='Export an existing saved revision')
+    parser.add_argument('--include-audio', action='store_true', help='Include review audio in a portable project')
+    parser.add_argument('--title', default='')
+    parser.add_argument('--heading-language', choices=['en','zh-Hant'], default='en')
     args = parser.parse_args()
+    from project_store import ProjectStore
+    from exports import FORMATS, export
+    store = ProjectStore(Path(args.output_dir).resolve()) if args.output_dir else ProjectStore()
+    formats = [f.strip().lower() for f in args.export.split(',') if f.strip()]
+    if any(f not in FORMATS for f in formats):
+        parser.error('Choose formats from ' + ', '.join(FORMATS))
+    if args.export_project and not formats:
+        parser.error('Use --export with --export-project.')
+    if sum(bool(item) for item in (args.resume, args.recording, args.export_project)) > 1:
+        parser.error('Choose files, --resume or --export-project.')
     if args.speakers is not None and args.speakers < 1:
         parser.error('--speakers must be at least 1')
-    try:
-        language = normalize_language(args.language) or 'auto'
-        require_recognizer(ROOT, resolve_model(language, args.model))
-    except (ValueError, MissingCantoneseModel) as error:
-        parser.error(str(error))
-    if not args.recording:
-        import tkinter as tk
-        from tkinter import filedialog
-        window = tk.Tk()
-        window.withdraw()
-        args.recording = filedialog.askopenfilename(title='Choose an audio or video file', filetypes=[('Audio or video', '*.wav *.mp3 *.m4a *.mp4 *.mkv *.flac *.ogg *.wma *.aac *.mov'), ('All files', '*.*')])
-        window.destroy()
+    if not (args.resume or args.export_project):
+        try:
+            language = canonical_language(args.language) or 'auto'
+            key = resolve_model(language, args.model)
+            require_recognizer(ROOT, key)
+            engines.check_context(key, args.context)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
         if not args.recording:
-            return
-    media = Path(args.recording).expanduser().resolve()
-    if not media.is_file():
-        parser.error('The recording must be an existing local file.')
-    from project_store import ProjectStore
-    store = ProjectStore(Path(args.output_dir).resolve()) if args.output_dir else ProjectStore()
-    project = store.create(media, {'language': language, 'model': args.model,
-                                  'context': args.context, 'separate_speakers': not args.skip_diarization,
-                                  'speakers': args.speakers if not args.skip_diarization else None})
-    log(f'Output folder: {store.project_dir(project["id"])}')
-    log('Processing locally. Your recording will not be uploaded.')
+            import tkinter as tk
+            from tkinter import filedialog
+            window = tk.Tk()
+            window.withdraw()
+            args.recording = filedialog.askopenfilenames(title='Choose audio or video',
+                filetypes=[('Audio or video',' '.join('*.'+x for x in MEDIA)), ('All files','*.*')])
+            window.destroy()
+            if not args.recording:
+                return
+
     def cli_progress(stage, **fields):
         detail = fields.get('message') or stage.replace('_', ' ').capitalize()
         if fields.get('total'):
-            detail += f' {fields.get("current", 0)}/{fields["total"]}'
+            detail += f" {fields.get('current', 0)}/{fields['total']}"
         log(detail)
-    run_project(store, project['id'], cli_progress)
-    log(f'Finished. Open {store.export_paths(project["id"])["speakers"]}')
+
+    failures = 0
+    for name in args.recording or [None]:
+        try:
+            if name:
+                media = Path(name).expanduser().resolve()
+                if not media.is_file() or media.suffix.lower().lstrip('.') not in MEDIA:
+                    raise ValueError(f'Unsupported or missing input: {name}')
+                project = store.create(media, {'language':language, 'model':args.model, 'script':args.script,
+                                         'context':args.context, 'separate_speakers':not args.skip_diarization,
+                                         'speakers':args.speakers if not args.skip_diarization else None})
+            else:
+                project = store.load(args.resume or args.export_project)
+            pid = project['id']
+            log(f'Output folder: {store.project_dir(pid)}')
+            if not args.export_project:
+                log('Processing locally. Your recording will not be uploaded.')
+                run_project(store, pid, cli_progress)
+            if formats:
+                dest = export(store, pid, store.load(pid)['revision'], formats, store.root / 'Exports',
+                              title=args.title, locale=args.heading_language, audio=args.include_audio)
+                log(f'Exported {dest}')
+            else:
+                paths = store.export_paths(pid)
+                log(f'Finished. Open {paths.get("transcript") or paths["speakers"]}')
+        except Exception as error:
+            failures += 1
+            if len(args.recording) <= 1:
+                raise
+            log(f'Failed: {name}: {error}')
+    if failures:
+        raise SystemExit(f'{failures} files failed. Completed projects were saved.')
 
 
 if __name__ == '__main__':

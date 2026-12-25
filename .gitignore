@@ -27,3 +27,15 @@ example-project.json
 *.wma
 *.aac
 *.mov
+*.opus
+*.avi
+*.webm
+*.m4v
+*.flv
+*.wmv
+*.ts
+*.qwenproj
+.DS_Store
+.venv-mac/
+*.pcm
+*.npz

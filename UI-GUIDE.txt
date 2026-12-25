@@ -1,93 +1,306 @@
-LOCAL TRANSCRIBER — BROWSER INTERFACE
+QWEN TRANSCRIBER 2.0  /  USER GUIDE  ·  使用指南
+English first. 繁體中文使用指南見下半部。
 
-OPEN
-Double-click Open-Transcriber.cmd. Keep the launcher running while using the
-app. The browser connects only to this PC. No recording is sent to a cloud
-transcription service. Your existing models and GPU environment are reused.
+OPEN AND QUIT
 
-NEW TRANSCRIPTION
-1. Choose one audio or video file. The player appears after selection.
-2. Spoken language starts on Cantonese. For Cantonese mixed with English,
-   leave Cantonese selected. For unknown languages, choose Auto-detect.
-   Automatic chooses Cantonese-HK v2.1 for Cantonese. Other languages and
-   Auto-detect use Qwen3-ASR-1.7B. To compare the two, select Qwen3-ASR-1.7B
-   manually for the same Cantonese file and start a new transcription.
-   Each project lists the model that produced its transcript.
-3. Leave speaker separation on unless speaker labels are unnecessary.
-   If you know the speaker count, enter it. Otherwise leave it on Auto-detect.
-4. Add optional hints such as names, acronyms, vocabulary and background.
-   Hints guide recognition. They cannot request summaries or translations.
-5. Start transcription. The stage indicator reports actual work and chunk
-   counts. Stop cancels the app's worker, preserving completed checkpoints.
+Windows uses .cmd launchers. The Apple Silicon preview uses .command launchers.
+Open-Transcriber opens the local browser workspace. Switch the language or
+theme at the top. On narrow screens, open the menu at the top left.
+Quit stops the server and its workers. Save edits first. Closing the tab
+alone leaves the app running. Ctrl+C in the launcher also shuts it down.
 
-Switching the interface between English and Traditional Chinese preserves
-the spoken language, model selection, hints and transcript.
+IMPORT A RECORDING
 
-PROJECTS
-The app retains a recording copy and review audio in its Transcripts folder.
-Saved projects reopen later without loading the speech models. Renaming a
-project changes its displayed title. Deleting requires confirmation and
-removes only the app-owned project copy; your original recording is unchanged.
-Do not manually move the Python environment or model folders.
+Choose New transcription. Drag in files or choose them in the file picker.
+The original file remains where it is. The app creates its own local copy.
+Play the preview to check the recording. The estimate shows the approximate
+part count and storage for the source and review audio. Timing varies by
+computer, recording and model.
 
-PRESETS
-Save a preset to reuse the spoken language, model, speaker settings and hints.
-Ordinary unsaved prompt drafts stay in the current browser session. A project's
-used settings are retained with that project. Interface language and theme are
-separate preferences. Starting another transcription creates another project.
+Supported extensions
+WAV, MP3, M4A, MP4, MKV, FLAC, OGG, WMA, AAC, MOV, Opus, AVI, WebM, M4V,
+FLV, WMV and TS. FFmpeg must support the stream and the file must contain
+audio. Copy an iPhone Voice Memo to the computer first. No conversion is
+usually needed for a normal M4A or MOV file.
 
-EDITING
-Choose a timestamped section to edit its text, speaker, or start/end times.
-Use Apply row changes to keep the correction in the session draft, then Save
-edits to save it to the project. Save edits also includes visible row changes.
-Preview this segment creates a bounded clip
-with ordinary Play/Pause controls. Speaker names can be replaced with actual
-names; numbering is not automatic identification of a person's real identity.
+Choose Spoken language. Use Cantonese for Hong Kong speech with English
+terms, Mandarin Chinese for Putonghua, or Auto-detect for an unknown
+language. Automatic uses Cantonese-HK for explicit Cantonese and multilingual
+Qwen3-ASR-1.7B otherwise. Changing the interface language keeps these choices.
 
-Section times must stay within the recording, in chronological order, without
-overlap, and no more than 180 seconds per section. Existing sections can be
-edited; splitting/merging and waveform editing are outside this version.
+Turn Separate speakers off to skip speaker analysis. Otherwise, leave the
+count empty or give a positive whole number. Speaker 1 and Speaker 2 are
+anonymous labels. Check overlapping speech and short interjections yourself.
 
-WORD TIMESTAMPS AFTER CORRECTIONS
-Text or timing changes mark the affected word alignment as stale. Save edits
-updates the corrected TXT and SRT outputs. Edited JSON uses words: null while
-alignment is stale and identifies sections needing realignment. The original
-machine transcript and alignment are preserved separately under original/.
+Add a few distinctive words to Recognition hints. For example, enter
+"Alice Chan, HKEX, annual results". The text is sent to every audio part.
+Use Enter for a new line. Qwen accepts up to 4,096 hint characters here.
+Whisper has a smaller limit of 220 characters and 192 prompt tokens.
+Hints guide recognition. They cannot request summaries or translation.
 
-Choose Update word timestamps to run the forced aligner on corrected sections.
-Editing is frozen during this operation. Success commits all updated word
-timestamps together. Cancellation/failure preserves your saved corrections
-and leaves the affected sections marked as needing realignment.
+Save preset explicitly stores your recognition settings and hints. Selecting
+a preset applies it to the current file. A new name creates a separate preset.
+Rename and Delete affect presets only. The Glossary page saves terms separately.
+Use Insert glossary terms to copy preferred terms into hints when you want them.
 
-SAVE AND EXPORT
-Download the corrected plain TXT, speaker TXT, SRT, or JSON from the editor.
-Unsaved changes are not silently written over another tab's newer saved work;
-reload the project if a revision conflict is reported. Checkpoint files are
-partial recovery data, not a completed transcript.
+For a batch, select each filename to adjust its settings. Choose Apply settings
+to all to copy the current choices to every selected file. Start creates separate
+projects. In Queue, use Up and Down to reorder waiting items. Remove takes
+an item out of the queue. Its project stays available in Projects.
 
-LOCAL OPERATION
-The app permits one GPU operation at a time, shared with the command-line
-workflow. A worker may wait for the GPU if another operation owns it. Closing
-a browser tab does not by itself stop the server's worker. Use Stop to cancel.
-Closing the launcher stops its owned workers. Interrupted projects can be
-reopened, but inference is not automatically restarted.
+RECORD LIVE
 
-The known optional TorchCodec Windows decoder issue is handled by the existing
-FFmpeg decoding route. Speaker recognition still uses pyannote Community-1.
-Technical details are available in the app's diagnostics area. If another
-application occupies GPU memory, the app uses a CPU fallback or partial CPU
-offload. It keeps the same recognition models and hints; processing is slower.
+Choose Record. Check microphone asks for access and lists available inputs.
+Start recording also requests access if needed. Watch the meter and clock.
+Use Pause and Continue, then Stop and transcribe. Keep the computer awake
+and the tab open. Get the participants' consent before recording.
 
-繁體中文快速指南
-1. 按兩下 Open-Transcriber.cmd，瀏覽器介面只會連接本機。
-2. 選擇音訊或影片檔，確認錄音語言及講者設定。錄音語言預設為廣東話。
-   廣東話夾雜英語的錄音也可沿用此設定。其他語言可另行選擇，或選「自動偵測」。
-   模型預設為「自動選擇」。廣東話會使用 Cantonese-HK v2.1，其他語言及
-   自動偵測會使用 Qwen3-ASR-1.7B。你也可為廣東話手動選擇原版模型作比較。
-   儲存設定組合時會一併儲存模型選項。每個專案均會顯示實際使用的模型。
-3. 提示可提供人名、專有名詞及背景，不是摘要、翻譯或改寫指令。
-4. 完成後選取段落，修改文字、發言者及時間，再儲存編輯。
-5. 修改文字或時間後，可按「更新字詞時間」重新對齊錄音。
-6. 原始機器結果會保留；更正版本可匯出 TXT、SRT 及 JSON。
-7. 儲存的本機專案會保留錄音副本，以便日後繼續編輯。
-8. 介面語言與錄音語言分開設定，切換介面不會改變錄音語言、模型、提示或逐字稿。
+The draft is provisional and may fall behind. The recording is saved locally
+in acknowledged packets while the draft is running. The final pass processes
+the full recording, including speaker separation if selected. Discard requires
+confirmation. If the browser closes unexpectedly, reopen Record. It can take
+about 25 seconds to detect an abandoned session. Recover and transcribe keeps
+the audio already received. The last unacknowledged part may be missing.
+
+QUEUE AND RECOVERY
+
+Pause queue lets the active job finish. Stop job stops only that worker,
+so pause the queue first if you also want to hold later jobs. Diagnostics
+shows the local worker log. Waiting for GPU means another inference operation
+holds the shared lock. If you manually loaded a model, unload it in Models.
+
+Refresh reconnects to an active job. After a server restart, click Resume
+queue to continue waiting work. Resume an interrupted or stopped project
+from Projects. The app reuses compatible preparation, speaker and recognition
+work. Changes to the recording, model or settings require a new pass.
+Project details > Transcribe again starts a separate setup from the local
+copy. Choose a different model and start it. In Projects, check two results
+and choose Compare two to view both transcripts with their own players.
+
+EDIT AND LISTEN
+
+Choose a transcript section to seek. Each page contains up to 50 sections.
+Play and pause, skip, change speed, repeat the selected section or use Preview
+to hear only the interval. Use + and - to adjust waveform zoom. The active
+word follows playback while the alignment is current.
+
+Enter a start and end in seconds or HH:MM:SS.mmm. You can also drag a boundary
+or move the playhead and use Start here or End here. The interval must stay
+inside the recording and cannot overlap a neighbour. Maximum length is 180
+seconds. For a split, place the text cursor inside the section. Place the
+playhead inside it to choose the exact cut, or use the proportional text
+position. Merge next joins adjacent sections in the same language. Choose
+the speaker if they differ.
+
+Speakers lets you rename, add, combine and remove unused labels. Use the
+section dropdown to reassign a single turn. Find & replace matches literal
+text. Review the match before Replace, or confirm Replace all. Use Undo and
+Redo for unsaved changes. Save edits creates a revision. History restores
+a previously saved revision as a new one. Original shows raw recognition,
+script conversion and the current text. Copy current copies the transcript.
+
+Ctrl+S or Command+S saves. Alt+Space plays or pauses. Alt+Left and Alt+Right
+skip by the interval selected in Settings. On Mac, use Option for Alt.
+Playback shortcuts leave ordinary typing alone. Enter inserts a line break
+in multiline fields. Arrow keys move the focused waveform slider.
+
+If another tab saved a newer revision, the older tab cannot overwrite it.
+Copy your changes before reloading. Recovery drafts are kept in the current
+browser profile when enabled. Reopen the same project and revision to restore
+a draft. Settings can disable recovery and clear local drafts.
+
+CANTONESE REVIEW
+
+Advanced options lets you choose HK Traditional or original character forms.
+No automatic colloquial rewrite is applied. In Glossary enter one term per
+line, such as 九龍灣, or an explicit pair such as Qun => Qwen. In the editor,
+choose Review suggestions, then listen, accept or reject. When the saved and
+local glossaries differ, you can choose either for the review. Sound matches
+include their Jyutping. A similar sound
+can refer to an entirely different name. Accepted suggestions are edits.
+
+TEXT, TIMESTAMPS AND EXPORT
+
+Save edits makes your corrections authoritative. Text or timing changes mark
+word timestamps out of date. Speaker changes preserve alignment. Update word
+timestamps saves valid edits and processes the affected intervals. Stopping
+or failure keeps saved edits. Retry the same revision to reuse completed
+alignment work. The original transcript remains unchanged.
+
+For unsupported languages, approximate times are marked. Install or verify
+the aligner if a supported language failed to align. Choose the correct
+language and transcribe again if detection was wrong. Exact subtitles need
+valid section timing. Stale word times are withheld in JSON until updated.
+A text-only project can be edited without audio.
+
+Select Export and one or more formats. Download uses browser preferences.
+Save as opens a location picker where supported. Multiple formats are
+packaged in a ZIP. With unsaved changes, select a saved revision or save
+and export. Use plain TXT for text, speaker TXT for labelled turns, DOCX
+for editing, PDF for searchable Chinese and Latin text, XLSX for a table,
+SRT or WebVTT for subtitles, and JSON for structured data. If a character
+is unavailable in the PDF font, use DOCX.
+
+A .qwenproj file imports as a new project through Projects > Import project.
+It includes the original and corrected transcript, speaker names, timing
+state and model information. Audio, hints and glossary are opt-in. Use
+Relink recording with the matching original if you omitted audio. Include
+review audio if decoder differences prevent a match. Imported projects
+are independent. Earlier revision history stays on the source computer.
+Review exports before sharing, especially JSON and portable projects.
+
+MODELS AND PRIVACY
+
+Use Models to inspect file sizes and revisions. Verify works offline.
+Download and Repair use the network. Community-1 requires a Hugging Face
+account with approved access and a read token entered in HuggingFace-Login.
+Use Load to warm a recognizer for live drafts. Unload frees its memory.
+On Windows run Check-Setup.cmd for offline diagnosis. Apple Silicon users
+can run Check-Setup.command. The Mac version is a hardware-untested preview.
+
+Projects and settings are local and unencrypted. Keep Transcripts and runtime
+private. Do not share the whole app folder. Delete in Projects requires
+confirmation and removes the app-owned project and revision history. Copies
+you exported elsewhere and your original source file remain separate.
+
+
+繁體中文使用指南
+
+開啟與結束
+
+Windows 請使用 .cmd 啟動檔，Apple Silicon 預覽版則使用 .command。
+開啟 Open-Transcriber 後，瀏覽器會顯示本機介面。可在頂部切換語言和外觀。
+視窗較窄時，按左上角的選單即可切換頁面。
+
+離開前請先儲存修改，再按「結束」關閉本機程式和背景工作。
+亦可在啟動視窗按 Ctrl+C。只關閉瀏覽器分頁，程式仍會繼續運作。
+
+匯入錄音
+
+選擇「新增轉寫」，將一個或多個檔案拖進視窗，或按「選擇檔案」。
+程式會保留原檔，並在本機建立副本。請先試播，確認錄音正確。
+預計片段數目及原檔與播放音訊的儲存空間只供參考，處理時間視乎電腦、
+錄音長度及所選模型而定。
+
+支援的檔案副檔名包括 WAV、MP3、M4A、MP4、MKV、FLAC、OGG、WMA、
+AAC、MOV、Opus、AVI、WebM、M4V、FLV、WMV 及 TS。檔案須包含 FFmpeg
+可解碼的音軌。請先將 iPhone 語音備忘錄複製到電腦。一般 M4A 錄音及
+MOV 影片毋須轉檔。
+
+「錄音語言」預設為「廣東話」，適合香港廣東話和中英夾雜的錄音。
+如主要是普通話，請選擇「普通話」。不確定時可選擇「自動偵測」。
+「自動選擇」模型會在指定廣東話時使用 Cantonese-HK，其餘情況使用
+多語言 Qwen3-ASR-1.7B。更改介面語言不會改變錄音語言或其他選項。
+
+關閉「區分講者」可略過講者分析。如已知講者人數，可輸入正整數。
+留空會自動偵測。講者編號只用來區分不同聲音，不能識別真人身分。
+多人同時說話或短暫插話時，建議對照錄音核實。
+
+在「辨識提示」填寫人名、縮寫、術語及簡短背景，例如「陳美玲、港交所、
+全年業績」。每個音訊片段都會收到完整提示。按 Enter 可換行。
+Qwen 的提示上限為 4,096 個字元。Whisper 上限為 220 個字元及 192 個
+提示詞元。提示只協助辨識用詞，不能要求摘要或翻譯。
+
+「儲存預設」會將目前的辨識設定和提示一併儲存。選取預設會套用至目前
+的檔案。另取名稱可建立另一個預設。「重新命名」和「刪除」只影響該預設。
+「詞彙表」獨立儲存，按「加入詞彙表用詞」可將常用字詞放入提示。
+
+批次處理時，可逐一選擇檔名更改設定，或將目前設定套用至所有已選檔案。
+按「開始轉寫」後，每個檔案會成為獨立專案。在「工作佇列」可將等候項目
+上移或下移。從佇列移除後，仍可在「專案」找到該項目。
+
+現場錄音
+
+進入「錄音」，按「檢查麥克風」授予權限並選擇輸入裝置。按「開始錄音」
+亦會在有需要時要求權限。請先徵得相關人士同意。留意音量表及計時器，
+可隨時暫停及繼續。完成後按「停止並轉寫」。錄音期間請保持分頁開啟，
+並避免電腦進入睡眠狀態。
+
+即時草稿可能落後於說話進度。錄音會分段傳到本機程式並確認儲存。
+停止後，程式會按所選設定重新轉寫整段錄音，包括已啟用的講者分析。
+「捨棄」須先確認。如瀏覽器意外關閉，重新進入「錄音」。程式可能需要
+約 25 秒辨識已中斷的錄音。選擇復原並轉寫，可保留已接收的聲音，
+末段未獲確認的錄音則可能遺失。
+
+工作佇列及復原
+
+「暫停佇列」會讓目前工作完成。「停止工作」只取消正在執行的工作。
+如想同時暫緩後續項目，請先暫停佇列。展開「診斷」可查看處理記錄。
+顯示「等候 GPU」表示另一項運算正在使用模型。如曾手動載入模型，
+可到「模型」卸載。
+
+重新整理分頁可連回進行中的工作。重新啟動程式後，請手動繼續佇列。
+在「專案」可繼續中斷或已停止的工作。程式會重用相符的音訊準備、
+講者分析和辨識結果。更改錄音、模型或設定時須建立新的轉寫結果。
+在「專案詳情」按「重新轉寫」，可沿用本機副本，改用另一模型。
+在「專案」勾選兩個結果可並排比較，並分別播放錄音。
+
+聆聽和修訂
+
+選擇段落可跳至相應錄音位置。每頁最多顯示 50 段。可播放、暫停、
+跳轉、調速、重複段落，或按「試聽」只播放所選時段。
+按 + 或 − 可縮放波形。字詞時間有效時，播放會同步標示目前字詞。
+
+開始和結束時間可輸入秒數或 HH:MM:SS.mmm。亦可拖曳波形上的邊界，
+或移至播放位置，選擇「以播放位置為開始」或「以播放位置為結束」。
+段落須在錄音範圍內，不得與相鄰段落重疊，每段最長 180 秒。
+分割時，將文字游標放在段落中間。播放位置如在段內，會用作分割時間，
+否則會按文字比例估算。可合併語言相同的相鄰段落。講者不同時請選擇講者。
+
+在「講者」可改名、新增或合併講者，以及移除未有使用的標籤。
+段落下拉選單可更改個別段落的講者。「搜尋及取代」會按輸入的文字搜尋，
+可逐項取代，或確認後「全部取代」。「復原」和「重做」用於未儲存的修改。
+「儲存修改」會建立修訂版本。「修訂記錄」可將之前的版本還原為新版本。
+「檢視原文」可比較原始辨識、字形轉換和目前文字，亦可複製目前的逐字稿。
+
+Ctrl+S 或 Command+S 儲存。Alt+空白鍵播放或暫停。Alt+左鍵或右鍵按
+「設定」內的秒數跳轉。Mac 請用 Option 代替 Alt。播放快速鍵不會干擾
+一般輸入。多行文字欄按 Enter 可換行。波形滑桿取得焦點後可用方向鍵跳轉。
+
+如另一分頁已儲存較新版本，舊分頁無法直接覆寫。重新載入前請先複製修改。
+啟用草稿復原時，系統會在目前瀏覽器設定檔內保留草稿。重開相同專案及版本
+可復原草稿。在「設定」可停用草稿復原及清除本機草稿。
+
+廣東話用詞
+
+在「進階選項」可選擇香港繁體或原始字形。程式不會自動將書面語改成口語。
+在「詞彙表」每行輸入一個詞，例如「九龍灣」，亦可指定「Qun => Qwen」。
+如專案詞彙表和本機詞彙表不同，可選擇其中一個作檢閱。按「檢閱用詞建議」
+查看粵拼，逐項試聽後接受或略過。讀音相近的人名和
+地名未必相同，請先核實。接受建議會更改逐字稿。
+
+文字、時間及匯出
+
+儲存後會以你的修訂為準。修改文字或時間會令字詞時間失效。更改講者不會
+影響對齊結果。「更新字詞時間」會先儲存有效修改，再處理受影響的時段。
+即使停止或失敗，已儲存的修改仍然保留。重試相同版本時可重用已完成的
+對齊結果。原始辨識結果會保留不變。
+
+如對齊模型不支援該語言，會標示約略時間。如支援的語言未能對齊，
+請檢查模型是否已安裝及通過驗證。如自動偵測有誤，請指定正確語言再轉寫。
+匯出字幕須有有效的段落時間。字詞時間未更新前，JSON 會保留待更新標記。
+沒有音訊的純文字專案仍可修訂。
+
+在「匯出」選取一個或多個格式。下載位置沿用瀏覽器設定。部分瀏覽器支援
+「另存新檔」。多個格式會放在同一 ZIP 檔。如尚未儲存修改，可選用已儲存
+的版本，或先儲存再匯出。純文字或附講者標籤可用 TXT，文書編輯用 DOCX，
+可搜尋的中英文文件用 PDF，表格用 XLSX，字幕用 SRT 或 WebVTT，
+結構化資料用 JSON。如 PDF 字型缺字，可改用 DOCX。
+
+在「專案」匯入 .qwenproj 會建立獨立專案，包括原始及修訂後的逐字稿、
+講者姓名、時間狀態及模型資料。播放音訊、辨識提示和詞彙表須另行選取。
+沒有附上音訊時，可重新連結相符的原檔。如不同解碼器造成不相符，
+請在匯出時附上播放音訊。舊版修訂記錄保留在原電腦。分享前請先檢查內容，
+尤其是 JSON 及可攜式專案。
+
+模型和私隱
+
+「模型」顯示檔案大小和版本。驗證可離線進行，下載及修復則需要網絡。
+使用 Community-1 須先在 Hugging Face 接受條款，再於本機執行
+HuggingFace-Login 輸入唯讀權杖。可為即時草稿預先載入辨識模型，
+卸載後即可釋放記憶體。在 Windows 執行 Check-Setup.cmd 可離線診斷。
+Apple Silicon 用戶可執行 Check-Setup.command。Mac 預覽版尚待實機測試。
+
+專案和設定儲存在本機，並未加密。請妥善保管 Transcripts 及 runtime，
+切勿分享整個程式資料夾。在「專案」確認刪除後，程式會移除該專案及其
+修訂記錄。你原先匯入的檔案及另行匯出的副本不受影響。

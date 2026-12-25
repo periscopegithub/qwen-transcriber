@@ -1,6 +1,14 @@
 @echo off
+setlocal
 cd /d "%~dp0"
 set PYTHONUTF8=1
-"%~dp0.venv\Scripts\python.exe" -u "%~dp0download_models.py" %*
-echo.
-pause
+set GRADIO_ANALYTICS_ENABLED=False
+if not exist ".venv\Scripts\python.exe" (
+  echo Run Setup.cmd first.
+  if not defined QWEN_NO_PAUSE pause
+  exit /b 1
+)
+".venv\Scripts\python.exe" -u download_models.py %*
+set "CODE=%ERRORLEVEL%"
+if not defined QWEN_NO_PAUSE pause
+exit /b %CODE%

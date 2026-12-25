@@ -19,13 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from filelock import FileLock
-from asr_models import AUTO, DEFAULT_LANGUAGE, resolve_model
+from asr_models import AUTO, DEFAULT_LANGUAGE, LANG_CODES, resolve_model
 
 ROOT = Path(__file__).resolve().parent
 ACTIVE_STATUSES = {'creating', 'queued', 'running', 'waiting', 'waiting_gpu', 'preparing', 'realigning'}
 PROJECT_ID = re.compile(r'^[a-f0-9]{32}$')
-SUPPORTED_LANGUAGES = ('Chinese', 'Cantonese', 'English', 'German', 'Spanish', 'French',
-                       'Italian', 'Portuguese', 'Russian', 'Korean', 'Japanese')
+SUPPORTED_LANGUAGES = tuple(LANG_CODES)
 
 
 class ValidationError(ValueError):
@@ -124,8 +123,17 @@ def validate_options(options):
         if isinstance(speakers, bool) or not isinstance(speakers, (int, float)) or not math.isfinite(speakers) or speakers != int(speakers) or speakers < 1:
             raise ValidationError('The speaker count must be a positive whole number.', 'invalid_speakers', 'speakers')
         speakers = int(speakers)
-    return {'language': language, 'model': choice, 'context': context,
-            'separate_speakers': separate, 'speakers': speakers}
+    result = {'language': language, 'model': choice, 'context': context,
+              'separate_speakers': separate, 'speakers': speakers}
+    if 'script' in options:
+        if options['script'] not in ('hk', 'original'):
+            raise ValidationError('Choose Hong Kong Traditional or Original.', 'invalid_script')
+        result['script'] = options['script']
+    if 'glossary' in options:
+        from cantonese import glossary_entries
+        glossary_entries(options['glossary'])
+        result['glossary'] = options['glossary']
+    return result
 
 
 def _seconds(value, field):
@@ -148,6 +156,18 @@ def _timestamp(value, subtitle=False):
     return f'{hours:02}:{minutes:02}:{seconds:02}' + (f',{milliseconds:03}' if subtitle else '')
 
 
+def alignment_status(project):
+    sections = (project.get('result') or {}).get('segments', [])
+    if project.get('needs_realign'):
+        return 'needs_realign'
+    if not sections:
+        return 'unaligned'
+    if any(s.get('timing') == 'approximate' or (s['text'].strip() and
+           not project.get('alignment_by_segment', {}).get(s['id'])) for s in sections):
+        return 'approximate'
+    return 'current'
+
+
 def _export_document(project):
     result = copy.deepcopy(project.get('result') or {})
     aliases = project.get('speaker_names', {})
@@ -159,9 +179,9 @@ def _export_document(project):
     result.update({'project_id': project['id'], 'revision': project['revision'],
                    'speaker_names': copy.deepcopy(aliases),
                    'needs_realign': list(project.get('needs_realign', [])),
-                   'alignment_status': 'needs_realign' if project.get('needs_realign') else 'current',
+                   'alignment_status': alignment_status(project),
                    'options': copy.deepcopy(project.get('options', {}))})
-    if project.get('needs_realign'):
+    if result['alignment_status'] != 'current':
         result['words'] = None
     return result
 
@@ -176,9 +196,14 @@ def _write_exports(directory, result):
             continue
         speaker = segment.get('speaker_name', segment.get('speaker', 'Unlabeled'))
         lines.append(f"[{_timestamp(segment['start'])}] {speaker}: {text}")
-        captions.append(f"{len(captions) + 1}\n{_timestamp(segment['start'], True)} --> {_timestamp(segment['end'], True)}\n{speaker}: {text}\n")
+        if segment.get('timing') != 'approximate':
+            captions.append(f"{len(captions) + 1}\n{_timestamp(segment['start'], True)} --> {_timestamp(segment['end'], True)}\n{speaker}: {text}\n")
     _atomic_text(directory / 'speakers.txt', '\n'.join(lines) + '\n')
-    _atomic_text(directory / 'subtitles.srt', '\n'.join(captions))
+    have_captions = bool(captions) and len(lines) == len(captions) and result.get('alignment_status') != 'approximate'
+    if have_captions:
+        _atomic_text(directory / 'subtitles.srt', '\n'.join(captions))
+    else:
+        (directory / 'subtitles.srt').unlink(missing_ok=True)
     atomic_json(directory / 'transcript.json', result)
 
 
@@ -192,7 +217,7 @@ class ProjectStore:
         if not isinstance(project_id, str) or not PROJECT_ID.fullmatch(project_id):
             raise ValidationError('Invalid project identifier.', 'invalid_project')
         directory = (self.root / project_id).resolve()
-        if directory.parent != self.root:
+        if directory.parent != self.root or directory.name != project_id:
             raise ValidationError('The project path is outside the project directory.', 'unsafe_path')
         return directory
 
@@ -205,6 +230,9 @@ class ProjectStore:
         project = _read_json(directory / 'project.json')
         if project.get('id') != project_id:
             raise ValidationError('The saved project identifier is invalid.', 'invalid_project')
+        schema = project.get('schema', 1)
+        if type(schema) is not int or schema not in (1, 2):
+            raise ValidationError('This project requires a compatible version of Qwen Transcriber.', 'invalid_project')
         for key in ('source_path', 'review_path'):
             path = project.get(key)
             if path and not Path(path).resolve().is_relative_to(directory):
@@ -216,6 +244,15 @@ class ProjectStore:
             return self._load(project_id)
 
     def _write(self, project):
+        path = self.project_dir(project['id']) / 'project.json'
+        if project.get('schema', 1) < 2:
+            if path.exists() and not path.with_name('project.v1.json').exists():
+                atomic_json(path.with_name('project.v1.json'), _read_json(path))
+            project['schema'] = 2
+        if project.get('revision', 0) > 1 and path.exists():
+            old = _read_json(path)
+            if old['revision'] < project['revision'] and old.get('result'):
+                atomic_json(path.parent / 'history' / f"{old['revision']}.json", old)
         project['updated_at'] = _now()
         atomic_json(self.project_dir(project['id']) / 'project.json', project)
         return copy.deepcopy(project)
@@ -242,7 +279,7 @@ class ProjectStore:
         # The source is copied; the user's original recording is never modified.
         shutil.copy2(source, owned_source)
         now = _now()
-        project = {'id': project_id, 'name': source.stem, 'created_at': now, 'updated_at': now,
+        project = {'id': project_id, 'schema': 2, 'name': source.stem, 'created_at': now, 'updated_at': now,
                    'source_name': source.name, 'source_path': str(owned_source),
                    'review_path': str(directory / 'review.wav'), 'duration_seconds': None,
                    'options': options, 'status': 'created', 'revision': 0,
@@ -263,6 +300,10 @@ class ProjectStore:
                        ('id', 'name', 'created_at', 'updated_at', 'status', 'revision',
                         'duration_seconds', 'source_name', 'options')}
             summary['models'] = (project.get('result') or {}).get('models', [])
+            if not summary.get('duration_seconds'):
+                summary['duration_seconds'] = project.get('estimated_seconds')
+            summary['has_result'] = project.get('result') is not None
+            summary['alignment_status'] = alignment_status(project)
             projects.append(summary)
         return sorted(projects, key=lambda project: project.get('created_at') or '', reverse=True)
 
@@ -279,6 +320,16 @@ class ProjectStore:
             if source != target:
                 shutil.copy2(source, target)
             project.update(review_path=str(target), duration_seconds=duration)
+            return self._write(project)
+
+    def claim(self, project_id, status, job_id, runner, revision, *, launch=False):
+        with self._lock(project_id):
+            project = self._load(project_id)
+            self._check_revision(project, revision)
+            if project['status'] in ACTIVE_STATUSES and (
+                    launch or not job_id or job_id != project.get('active_job_id')):
+                raise ConflictError('Another worker owns the project.', 'busy')
+            project.update(status=status, active_job_id=job_id, runner=runner, error=None)
             return self._write(project)
 
     def update_status(self, project_id, status, **fields):
@@ -319,13 +370,13 @@ class ProjectStore:
     def _segments(self, segments, duration, original_ids=None):
         if not isinstance(segments, list):
             raise ValidationError('Transcript sections must be a list.', 'invalid_sections')
-        clean, ids, previous_end = [], [], 0.0
+        clean, ids, seen, previous_end = [], [], set(), 0.0
         for index, section in enumerate(segments):
             if not isinstance(section, dict):
                 raise ValidationError('Invalid transcript section.', 'invalid_sections')
             item = copy.deepcopy(section)
             section_id = item.get('id') or f'seg-{index + 1:06}'
-            if not isinstance(section_id, str) or section_id in ids or not section_id:
+            if not isinstance(section_id, str) or section_id in seen or not section_id:
                 raise ValidationError('Section identifiers must be unique.', 'invalid_sections')
             start, end = _seconds(item.get('start'), 'start'), _seconds(item.get('end'), 'end')
             if not (0 <= start < end <= duration + 1e-6):
@@ -333,7 +384,7 @@ class ProjectStore:
             end = min(end, duration)
             if end - start > 180.000001:
                 raise ValidationError(f'Section {index + 1}: each section must be 180 seconds or shorter.', 'section_too_long', 'end')
-            if index and start < previous_end - 1e-6:
+            if index and start < previous_end:
                 raise ValidationError(f'Section {index + 1} overlaps the previous section.', 'overlap', 'start')
             if not isinstance(item.get('text', ''), str):
                 raise ValidationError('Section text must be text.', 'invalid_text', 'text')
@@ -341,6 +392,7 @@ class ProjectStore:
                 raise ValidationError('Choose a speaker.', 'invalid_speaker', 'speaker')
             item.update(id=section_id, start=start, end=end, speaker=item.get('speaker', 'Unlabeled'), text=item.get('text', ''))
             item.setdefault('language', None)
+            seen.add(section_id)
             ids.append(section_id)
             clean.append(item)
             previous_end = end
@@ -371,7 +423,7 @@ class ProjectStore:
 
     def _refresh_words(self, project):
         result = project['result']
-        if project['needs_realign']:
+        if alignment_status(project) != 'current':
             result['words'] = None
             return
         words = []
@@ -382,11 +434,13 @@ class ProjectStore:
                 words.append(item)
         result['words'] = sorted(words, key=lambda word: (word['start'], word['end']))
 
-    def finish_transcription(self, project_id, result, expected_revision=0):
+    def finish_transcription(self, project_id, result, expected_revision=0, *, job_id=None):
         with self._lock(project_id):
             project = self._load(project_id)
             self._check_revision(project, expected_revision)
-            if project.get('result') is not None or (self.project_dir(project_id) / 'original').exists():
+            if job_id is not None and project.get('active_job_id') != job_id:
+                raise ConflictError('Another job owns this project.')
+            if project.get('result') is not None:
                 raise ConflictError('The original transcript is already saved.', 'original_exists')
             result = copy.deepcopy(result)
             duration = _seconds(result.get('duration_seconds', project.get('duration_seconds')), 'duration')
@@ -400,13 +454,29 @@ class ProjectStore:
             result.update(segments=sections, duration_seconds=duration)
             result.setdefault('text', '\n'.join(section['text'] for section in sections))
             alignments = self._normalize_words(result.get('words') or [], sections, duration)
+            for row in sections:
+                if row['text'].strip() and not alignments[row['id']]:
+                    row['timing'] = 'approximate'
             project.update(result=result, duration_seconds=duration, status='completed', revision=1,
                            speaker_names={section['speaker']: section['speaker'] for section in sections},
                            needs_realign=[], alignment_by_segment=alignments)
             self._refresh_words(project)
             original = copy.deepcopy(result)
             original['speaker_names'] = copy.deepcopy(project['speaker_names'])
-            _write_exports(self.project_dir(project_id) / 'original', original)
+            original['text'] = original.get('raw_text', original['text'])
+            original['alignment_status'] = alignment_status(project)
+            original_path = self.project_dir(project_id) / 'original'
+            with tempfile.TemporaryDirectory(dir=original_path.parent) as tmp:
+                staging = Path(tmp) / 'original'
+                _write_exports(staging, original)
+                if original_path.exists():
+                    # A stop after publishing the original but before committing
+                    # project.json leaves a complete, recoverable first result.
+                    previous = _read_json(original_path / 'transcript.json')
+                    if previous.get('raw_text',previous['text']) != original.get('raw_text',original['text']):
+                        raise ConflictError('A previous transcript was preserved. Start a new project.')
+                else:
+                    staging.rename(original_path)
             saved = self._write(project)
             _write_exports(self.project_dir(project_id), _export_document(saved))
             return saved
@@ -431,7 +501,8 @@ class ProjectStore:
                 # A hidden language value cannot be modified by caption editing.
                 after['language'] = before.get('language')
             project['result']['segments'] = sections
-            project['result']['text'] = '\n'.join(section['text'] for section in sections if section['text'].strip())
+            if sections and any(a['text'] != b['text'] for a,b in zip(old, sections)):
+                project['result']['text'] = '\n'.join(section['text'] for section in sections if section['text'].strip())
             project['speaker_names'] = aliases
             project['needs_realign'] = [section['id'] for section in sections if section['id'] in dirty]
             project['revision'] += 1
@@ -440,10 +511,12 @@ class ProjectStore:
             _write_exports(self.project_dir(project_id), _export_document(saved))
             return saved
 
-    def commit_alignment(self, project_id, expected_revision, alignments):
+    def commit_alignment(self, project_id, expected_revision, alignments, *, job_id=None):
         with self._lock(project_id):
             project = self._load(project_id)
             self._check_revision(project, expected_revision)
+            if job_id is not None and project.get('active_job_id') != job_id:
+                raise ConflictError('Another job owns this project.')
             dirty = set(project.get('needs_realign', []))
             if not isinstance(alignments, dict) or set(alignments) != dirty:
                 raise ValidationError('Realignment must finish every changed section before saving.', 'incomplete_alignment')
@@ -461,11 +534,14 @@ class ProjectStore:
                     if (start < section['start'] - 0.001 or end > section['end'] + 0.001
                             or start > end or start < previous - 0.001 or not isinstance(item.get('text'), str)):
                         raise ValidationError('Updated words must stay within their section and remain ordered.', 'invalid_alignment')
-                    item.update(start=max(start, section['start']), end=min(end, section['end']),
+                    item.update(start=min(section['end'], max(start, section['start'])),
+                                end=max(section['start'], min(end, section['end'])),
                                 speaker=section['speaker'], segment_id=section_id)
                     normalized[section_id].append(item)
                     previous = start
             project['alignment_by_segment'].update(normalized)
+            for section_id in normalized:
+                sections[section_id]['timing'] = 'aligned'
             project['needs_realign'] = []
             project['revision'] += 1
             project['status'] = 'completed'
@@ -483,7 +559,7 @@ class ProjectStore:
             _write_exports(directory, _export_document(project))
             return {key: str(directory / filename) for key, filename in
                     [('transcript', 'transcript.txt'), ('speakers', 'speakers.txt'),
-                     ('subtitles', 'subtitles.srt'), ('json', 'transcript.json')]}
+                     ('subtitles', 'subtitles.srt'), ('json', 'transcript.json')] if (directory / filename).is_file()}
 
     def preview(self, project_id, start, end):
         project = self.load(project_id)
@@ -514,16 +590,20 @@ class ProjectStore:
                     Path(temp_name).unlink(missing_ok=True)
         return str(target)
 
-    def rename(self, project_id, name):
+    def rename(self, project_id, name, expected_revision=None):
         name = _name(name)
         with self._lock(project_id):
             project = self._load(project_id)
+            if expected_revision is not None:
+                self._check_revision(project, expected_revision)
             project['name'] = name
             return self._write(project)
 
-    def delete(self, project_id):
+    def delete(self, project_id, expected_revision=None):
         with self._lock(project_id):
             project = self._load(project_id)
+            if expected_revision is not None:
+                self._check_revision(project, expected_revision)
             if project.get('status') in ACTIVE_STATUSES:
                 raise ConflictError('Stop the running job before deleting this project.', 'busy')
             # Re-resolve immediately before recursive deletion; never accept a UI path.

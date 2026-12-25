@@ -4,7 +4,6 @@ import json
 import sys
 import tempfile
 import subprocess
-import shutil
 import time
 import types
 import unittest
@@ -20,7 +19,9 @@ sys.path.insert(0, str(ROOT))
 import transcribe
 import jobs
 from project_store import ProjectStore, ValidationError, validate_options
-from asr_models import ASR_REPOS, AUTO, HK, HK_FILES, QWEN, model_folder
+from asr_models import APPLE, ASR_REPOS, AUTO, HK, CATALOG, QWEN, model_folder
+
+DOWNLOAD_LAUNCHER = r'Download-Models\.command' if APPLE else r'Download-Models\.cmd'
 
 
 class FakeAligner:
@@ -131,13 +132,13 @@ class BackendTests(unittest.TestCase):
         self.assertEqual([x['start'] for x in words],[2.1,3.1])
 
     def test_hk_missing_weights_fails_clearly_without_silent_switch(self):
-        with patch.object(transcribe,'ROOT',self.folder),self.assertRaisesRegex(RuntimeError,'Download-Models.cmd'):
+        with patch.object(transcribe,'ROOT',self.folder),self.assertRaisesRegex(RuntimeError, DOWNLOAD_LAUNCHER):
             transcribe.load_speech_model('asr',asr_key=HK)
 
     def test_hk_loading_and_inference_cpu_retries_keep_same_recognizer(self):
         hk_path = self.folder/'models'/model_folder(ASR_REPOS[HK])
         hk_path.mkdir(parents=True)
-        for name in HK_FILES:
+        for name in CATALOG[ASR_REPOS[HK]]['files']:
             (hk_path/name).touch()
         initial = FakeASR()
         initial.transcribe = Mock(side_effect=RuntimeError('CUDA out of memory'))
@@ -204,7 +205,8 @@ class BackendTests(unittest.TestCase):
                 # Build separate project rather than mutate recognition history.
                 project = self.store.create(self.source, {'language': 'auto', 'context': 'My hints',
                                             'separate_speakers': False, 'speakers': None})
-            def recognition(samples, language, folder, context='', emit=None, *, model_choice):
+            def recognition(samples, language, folder, context='', emit=None, *, model_choice, job):
+                self.assertTrue(job['signature'])
                 self.assertEqual(context, project['options']['context'])
                 self.assertEqual(model_choice, 'qwen')
                 return 'test', ['English'], [dict(start=.2, end=.8, text='test', language='English')]
@@ -219,6 +221,7 @@ class BackendTests(unittest.TestCase):
             self.assertTrue(Path(result['review_path']).is_file())
             self.assertEqual(result['result']['segments'][0]['speaker'], 'Speaker 1' if separate else 'Unlabeled')
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_realign_offsets_and_blank_corrections(self):
         project = self.finish_fixture()
         edited = copy.deepcopy(project['result']['segments'])
@@ -237,6 +240,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(aligned['result']['words'][0]['start'], .7)
         self.assertEqual(aligned['result']['words'][0]['speaker'], 'Speaker 1')
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_alignment_failure_never_commits_partial_results(self):
         project = self.finish_fixture()
         edited = copy.deepcopy(project['result']['segments'])
@@ -291,6 +295,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(fallback.calls), 1)
         self.assertEqual(words[0]['text'], 'Project Qwen')
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_low_ram_recognizes_all_chunks_and_releases_asr_before_alignment(self):
         events, asr_refs, calls = [], [], []
         prompt = 'Exact hints\n陳先生'
@@ -348,6 +353,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(progress['recognized_chunks'][0]['language'], 'Arabic')
         self.assertIn('Project Qwen', (self.folder / 'recognized.txt').read_text(encoding='utf-8-sig'))
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_midway_cuda_oom_defers_remaining_cpu_alignment(self):
         original, fallback, aligner = FakeASR(), FakeASR(), FakeAligner()
         initial_calls = []
@@ -440,6 +446,7 @@ class MemoryPolicyTests(unittest.TestCase):
              patch.object(transcribe.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout='2048\n')):
             self.assertEqual(transcribe.available_cuda_bytes(fake_torch), 2 * gib)
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_loads_asr_then_budgets_aligner_with_remaining_memory(self):
         gib = transcribe.GIB
         calls = []
@@ -461,6 +468,7 @@ class MemoryPolicyTests(unittest.TestCase):
         self.assertEqual(available.call_count, 2)
         self.assertNotIn('forced_aligner', calls[0][1])
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_model_loading_cuda_oom_falls_back_once(self):
         gib = transcribe.GIB
         factory = types.SimpleNamespace(from_pretrained=Mock(side_effect=[RuntimeError('CUDA out of memory'), FakeAligner()]))
@@ -473,6 +481,7 @@ class MemoryPolicyTests(unittest.TestCase):
         self.assertEqual([call.kwargs['device_map'] for call in factory.from_pretrained.call_args_list], ['cuda:0', 'cpu'])
         self.assertEqual(factory.from_pretrained.call_count, 2)
 
+    @patch.object(transcribe, 'APPLE', False)  # Exercise the Transformers implementation on both hosts.
     def test_compact_cpu_asr_defers_aligner_allocation(self):
         gib = transcribe.GIB
         asr_factory = types.SimpleNamespace(from_pretrained=Mock(return_value=FakeASR()))
@@ -529,7 +538,7 @@ class ManagerTests(unittest.TestCase):
     def test_missing_hk_download_is_reported_before_copy_or_worker(self):
         before = self.store.list_projects()
         with patch.object(jobs, 'ROOT', self.folder), patch.object(self.manager, '_start') as start:
-            with self.assertRaisesRegex(RuntimeError,'Download-Models.cmd'):
+            with self.assertRaisesRegex(RuntimeError, DOWNLOAD_LAUNCHER):
                 self.manager.start_transcription(self.folder/'sample.wav', {'language':'Cantonese'})
             start.assert_not_called()
         self.assertEqual(self.store.list_projects(), before)
@@ -732,13 +741,10 @@ class ManagerTests(unittest.TestCase):
     def _fake_worker_root(self):
         """Isolated real process using production gpu_session, never the real GPU lock."""
         application = self.folder / 'fake-application'
-        scripts = application / '.venv' / 'Scripts'
-        scripts.mkdir(parents=True)
-        shutil.copy2(sys.executable, scripts / 'python.exe')
-        shutil.copy2(ROOT / '.venv' / 'pyvenv.cfg', application / '.venv' / 'pyvenv.cfg')
+        application.mkdir(parents=True)
         script = '''import json, os, sys, time, subprocess
 from pathlib import Path
-sys.path[:0] = [APP, str(Path(APP)/'.venv/Lib/site-packages')]
+sys.path.insert(0, APP)
 import psutil, transcribe
 request=json.loads(Path(sys.argv[sys.argv.index('--request')+1]).read_text(encoding='utf-8'))
 status=Path(request['status_path'])

@@ -1,6 +1,14 @@
 @echo off
+setlocal
 cd /d "%~dp0"
 set PYTHONUTF8=1
-"%~dp0.venv\Scripts\python.exe" "%~dp0sign_in.py"
-echo.
-pause
+set GRADIO_ANALYTICS_ENABLED=False
+if not exist ".venv\Scripts\python.exe" (
+  echo Run Setup.cmd first.
+  if not defined QWEN_NO_PAUSE pause
+  exit /b 1
+)
+".venv\Scripts\python.exe" -u sign_in.py %*
+set "CODE=%ERRORLEVEL%"
+if not defined QWEN_NO_PAUSE pause
+exit /b %CODE%
